@@ -1,0 +1,6 @@
+{
+  "name": "RoomFlow — Управление ключами",
+  "description": "Система учёта выдачи, двусторонней передачи и подтверждаемого возврата ключей на Python, Aiogram 3, FastAPI и SQLite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
