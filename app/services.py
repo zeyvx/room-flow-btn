@@ -1430,6 +1430,52 @@ async def regenerate_user_bind_code(user_id: int) -> dict[str, Any]:
     return updated_user
 
 
+async def delete_user(user_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+        user = await cur.fetchone()
+        if not user:
+            await db.rollback()
+            raise BusinessError("Сотрудник не найден.")
+
+        cur_keys = await db.execute("SELECT name FROM keys WHERE current_holder_id = ?", (user_id,))
+        held = [r["name"] for r in await cur_keys.fetchall()]
+        if held:
+            await db.rollback()
+            raise BusinessError(
+                f"Нельзя удалить сотрудника {user['full_name']}, пока у него на руках ключи: {', '.join(held)}."
+            )
+
+        if user["role"] == "admin":
+            cur_adm = await db.execute(
+                "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?",
+                (user_id,),
+            )
+            other_admins = (await cur_adm.fetchone())["cnt"]
+            if other_admins < 1:
+                await db.rollback()
+                raise BusinessError("Нельзя удалить последнего активного администратора.")
+
+        await db.execute(
+            """
+            INSERT INTO audit_logs (action, details, created_at)
+            VALUES ('user_deleted', ?, ?)
+            """,
+            (f"Администратор удалил(а) сотрудника: {user['full_name']}", ts),
+        )
+        await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        await db.commit()
+        deleted_name = user["full_name"]
+    finally:
+        await db.close()
+
+    await realtime_manager.broadcast_event("user_deleted", "Удалён сотрудник", deleted_name)
+    return {"ok": True, "full_name": deleted_name}
+
+
 async def list_audit_logs(action: str = "", search: str = "", limit: int = 120) -> list[dict[str, Any]]:
     db = await get_db()
     try:

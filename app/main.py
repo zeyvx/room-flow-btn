@@ -37,6 +37,7 @@ from app.services import (
     create_key,
     create_user,
     delete_key,
+    delete_user,
     export_audit_csv,
     get_settings_dict,
     list_admin_notifications,
@@ -363,6 +364,14 @@ async def api_update_user(
             can_access_restricted=payload.can_access_restricted,
             is_active=payload.is_active,
         )
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/users/{user_id}")
+async def api_delete_user(user_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return await delete_user(user_id)
     except BusinessError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
