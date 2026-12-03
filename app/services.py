@@ -16,6 +16,7 @@ from app.notifications import (
     notify_admin_transfer_completed,
     send_teacher_dm,
 )
+from app.realtime import realtime_manager
 
 
 class BusinessError(Exception):
@@ -45,7 +46,15 @@ async def get_user_by_telegram(telegram_id: int, username: str | None = None) ->
                 await db.commit()
                 cur_re = await db.execute("SELECT * FROM users WHERE id = ?", (match["id"],))
                 reloaded = await cur_re.fetchone()
-                return dict(reloaded) if reloaded else None
+                if reloaded:
+                    res = dict(reloaded)
+                    await realtime_manager.broadcast_event(
+                        "user_bound",
+                        "Привязка Telegram",
+                        f"{res['full_name']} (@{clean_u}) вошёл в бота",
+                    )
+                    return res
+                return None
         return None
     finally:
         await db.close()
@@ -82,9 +91,16 @@ async def bind_user_by_code(telegram_id: int, username: str | None, code: str) -
         await db.commit()
         cur_done = await db.execute("SELECT * FROM users WHERE id = ?", (target["id"],))
         done = await cur_done.fetchone()
-        return dict(done)
+        res_user = dict(done)
     finally:
         await db.close()
+
+    await realtime_manager.broadcast_event(
+        "user_bound",
+        "Привязка Telegram",
+        f"{res_user['full_name']} подключил(а) Telegram к боту",
+    )
+    return res_user
 
 
 async def get_user_by_id(user_id: int) -> dict[str, Any] | None:
@@ -191,6 +207,7 @@ async def list_keys_with_holders() -> list[dict[str, Any]]:
             SELECT
                 k.*,
                 u.full_name AS holder_name,
+                u.telegram_id AS holder_telegram_id,
                 u.telegram_username AS holder_username,
                 u.department AS holder_department,
                 (
@@ -218,6 +235,31 @@ async def list_keys_with_holders() -> list[dict[str, Any]]:
                     ELSE 2
                 END,
                 k.name ASC
+            """
+        )
+        return [dict(r) for r in await cur.fetchall()]
+    finally:
+        await db.close()
+
+
+async def list_pending_transfers() -> list[dict[str, Any]]:
+    db = await get_db()
+    try:
+        cur = await db.execute(
+            """
+            SELECT tr.*,
+                   k.name AS key_name,
+                   u_from.full_name AS from_name,
+                   u_from.telegram_username AS from_username,
+                   u_to.full_name AS to_name,
+                   u_to.telegram_username AS to_username,
+                   u_to.telegram_id AS to_telegram_id
+            FROM transfer_requests tr
+            JOIN keys k ON k.id = tr.key_id
+            JOIN users u_from ON u_from.id = tr.from_user_id
+            JOIN users u_to ON u_to.id = tr.to_user_id
+            WHERE tr.status = 'pending'
+            ORDER BY tr.id DESC
             """
         )
         return [dict(r) for r in await cur.fetchall()]
@@ -326,6 +368,12 @@ async def pickup_key(user_id: int, key_id: int) -> dict[str, Any]:
         username=user["telegram_username"],
         ts=ts,
     )
+    await realtime_manager.broadcast_event(
+        "pickup",
+        f"Выдан ключ «{key_row['name']}»",
+        f"{user['full_name']} взял(а) ключ в Telegram",
+        key_name=key_row["name"],
+    )
     return {"key_name": key_row["name"], "issued_at": ts}
 
 
@@ -419,6 +467,12 @@ async def request_transfer(from_user_id: int, key_id: int, to_user_id: int) -> d
         ]
     )
     dm_sent = await send_teacher_dm(to_user["telegram_id"], dm_text, reply_markup=markup)
+    await realtime_manager.broadcast_event(
+        "transfer_request",
+        f"Передача ключа «{key_row['name']}»",
+        f"{from_user['full_name']} → {to_user['full_name']} (ожидает подтверждения в боте)",
+        key_name=key_row["name"],
+    )
 
     return {
         "transfer_id": tx_id,
@@ -536,6 +590,12 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
             ),
         )
 
+    await realtime_manager.broadcast_event(
+        "transfer_accept" if accept else "transfer_decline",
+        f"{'Передача завершена' if accept else 'Передача отклонена'}: «{tx['key_name']}»",
+        f"{tx['to_name']} {'принял(а)' if accept else 'отклонил(а)'} ключ от {tx['from_name']}",
+        key_name=tx["key_name"],
+    )
     return {"accepted": accept, "key_name": tx["key_name"]}
 
 
@@ -588,6 +648,73 @@ async def cancel_transfer(tx_id: int, actor_user_id: int) -> dict[str, Any]:
     await send_teacher_dm(
         tx["to_tg_id"],
         f"ℹ️ Преподаватель <b>{html.escape(tx['from_name'])}</b> отменил(а) передачу ключа <code>{html.escape(tx['key_name'])}</code>.",
+    )
+    await realtime_manager.broadcast_event(
+        "transfer_cancel",
+        f"Передача отменена: «{tx['key_name']}»",
+        f"{tx['from_name']} отменил(а) запрос на передачу",
+        key_name=tx["key_name"],
+    )
+    return {"key_name": tx["key_name"]}
+
+
+async def admin_cancel_transfer(tx_id: int, admin_label: str = "Администратор (веб-панель)") -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur_tx = await db.execute(
+            """
+            SELECT tr.*, k.name AS key_name,
+                   u_from.full_name AS from_name, u_from.telegram_id AS from_tg_id,
+                   u_to.full_name AS to_name, u_to.telegram_id AS to_tg_id
+            FROM transfer_requests tr
+            JOIN keys k ON k.id = tr.key_id
+            JOIN users u_from ON u_from.id = tr.from_user_id
+            JOIN users u_to ON u_to.id = tr.to_user_id
+            WHERE tr.id = ?
+            """,
+            (tx_id,),
+        )
+        tx = await cur_tx.fetchone()
+        if not tx or tx["status"] != "pending":
+            await db.rollback()
+            raise BusinessError("Активный запрос на передачу не найден.")
+
+        await db.execute(
+            "UPDATE transfer_requests SET status = 'cancelled', resolved_at = ? WHERE id = ?",
+            (ts, tx_id),
+        )
+        await db.execute(
+            """
+            INSERT INTO audit_logs (key_id, key_name_snapshot, target_user_id, action, details, created_at)
+            VALUES (?, ?, ?, 'transfer_cancel', ?, ?)
+            """,
+            (
+                tx["key_id"],
+                tx["key_name"],
+                tx["from_user_id"],
+                f"{admin_label} отменил(а) передачу ключа «{tx['key_name']}» ({tx['from_name']} → {tx['to_name']})",
+                ts,
+            ),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    await send_teacher_dm(
+        tx["from_tg_id"],
+        f"ℹ️ Администратор отменил передачу ключа <code>{html.escape(tx['key_name'])}</code> преподавателю {html.escape(tx['to_name'])}.",
+    )
+    await send_teacher_dm(
+        tx["to_tg_id"],
+        f"ℹ️ Администратор отменил входящую передачу ключа <code>{html.escape(tx['key_name'])}</code>.",
+    )
+    await realtime_manager.broadcast_event(
+        "transfer_cancel",
+        f"Передача снята админом: «{tx['key_name']}»",
+        f"{tx['from_name']} → {tx['to_name']}",
+        key_name=tx["key_name"],
     )
     return {"key_name": tx["key_name"]}
 
@@ -647,6 +774,12 @@ async def request_return(user_id: int, key_id: int) -> dict[str, Any]:
         user_name=user["full_name"],
         username=user["telegram_username"],
         ts=ts,
+    )
+    await realtime_manager.broadcast_event(
+        "return_request",
+        f"Заявка на возврат: «{key_row['name']}»",
+        f"{user['full_name']} запросил(а) подтверждение возврата",
+        key_name=key_row["name"],
     )
     return {"return_id": ret_id, "key_name": key_row["name"]}
 
@@ -743,6 +876,12 @@ async def resolve_return(
         ts=ts,
         exclude_chat_id=exclude_chat_id,
     )
+    await realtime_manager.broadcast_event(
+        "return_confirm" if confirm else "return_reject",
+        f"{'Возврат подтверждён' if confirm else 'Возврат отклонён'}: «{rr['key_name']}»",
+        f"Преподаватель: {rr['holder_name']}",
+        key_name=rr["key_name"],
+    )
     return {"confirmed": confirm, "key_name": rr["key_name"], "holder_name": rr["holder_name"]}
 
 
@@ -809,7 +948,201 @@ async def admin_force_return(
         ts=ts,
         exclude_chat_id=exclude_chat_id,
     )
+    await realtime_manager.broadcast_event(
+        "admin_force_return",
+        f"Возврат закрыт админом: «{k['name']}»",
+        f"Преподаватель: {holder_name}",
+        key_name=k["name"],
+    )
     return {"key_name": k["name"]}
+
+
+async def admin_issue_key(
+    key_id: int,
+    user_id: int,
+    admin_label: str = "Администратор (веб-панель)",
+) -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur_k = await db.execute("SELECT * FROM keys WHERE id = ?", (key_id,))
+        k = await cur_k.fetchone()
+        if not k:
+            await db.rollback()
+            raise BusinessError("Ключ не найден.")
+        if k["status"] != "available":
+            await db.rollback()
+            raise BusinessError(f"Ключ «{k['name']}» сейчас не свободен.")
+
+        cur_u = await db.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+        u = await cur_u.fetchone()
+        if not u or not u["is_active"]:
+            await db.rollback()
+            raise BusinessError("Преподаватель не найден или отключён.")
+        if u["role"] != "teacher":
+            await db.rollback()
+            raise BusinessError("Выдавать ключи можно только преподавателям.")
+        if k["access_level"] == "restricted" and not u["can_access_restricted"]:
+            await db.rollback()
+            raise BusinessError(f"У преподавателя {u['full_name']} нет допуска к спецключу «{k['name']}».")
+
+        cur_self = await db.execute(
+            "SELECT COUNT(*) AS cnt FROM keys WHERE current_holder_id = ? AND acquired_via = 'pickup'",
+            (user_id,),
+        )
+        self_cnt = (await cur_self.fetchone())["cnt"]
+        via_mode = "transfer" if self_cnt >= 1 else "pickup"
+
+        await db.execute(
+            "UPDATE keys SET status = 'issued', current_holder_id = ?, acquired_via = ?, issued_at = ? WHERE id = ?",
+            (user_id, via_mode, ts, key_id),
+        )
+        await db.execute(
+            """
+            INSERT INTO audit_logs (key_id, key_name_snapshot, target_user_id, action, details, created_at)
+            VALUES (?, ?, ?, 'admin_issue', ?, ?)
+            """,
+            (key_id, k["name"], user_id, f"{admin_label} выдал(а) ключ «{k['name']}» → {u['full_name']}", ts),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    dm_sent = await send_teacher_dm(
+        u["telegram_id"],
+        (
+            "🔑 <b>ВАМ ВЫДАН КЛЮЧ АДМИНИСТРАТОРОМ</b>\n"
+            "━━━━━━━━━━━━━━━\n"
+            f"<b>Ключ:</b> <code>{html.escape(k['name'])}</code>\n"
+            f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
+            "<i>Ключ закреплён за вами в меню /start.</i>"
+        ),
+    )
+    await notify_admin_pickup(
+        key_name=k["name"],
+        user_name=u["full_name"],
+        username=u["telegram_username"],
+        ts=ts,
+    )
+    await realtime_manager.broadcast_event(
+        "admin_issue",
+        f"Ключ выдан из панели: «{k['name']}»",
+        f"Получил(а): {u['full_name']}",
+        key_name=k["name"],
+    )
+    return {"key_name": k["name"], "holder_name": u["full_name"], "dm_sent": dm_sent}
+
+
+async def remind_key_holder(key_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        cur = await db.execute(
+            """
+            SELECT k.*, u.id AS holder_id, u.full_name AS holder_name, u.telegram_id AS holder_tg_id
+            FROM keys k
+            JOIN users u ON u.id = k.current_holder_id
+            WHERE k.id = ?
+            """,
+            (key_id,),
+        )
+        row = await cur.fetchone()
+        if not row:
+            raise BusinessError("Ключ не выдан или не найден.")
+        if row["status"] == "available":
+            raise BusinessError("Ключ сейчас свободен.")
+
+        dm_text = (
+            "🔔 <b>НАПОМИНАНИЕ ОТ АДМИНИСТРАТОРА</b>\n"
+            "━━━━━━━━━━━━━━━\n"
+            f"За вами числится ключ <code>{html.escape(row['name'])}</code> "
+            f"(с <code>{html.escape(format_short_time(row['issued_at']))}</code>).\n\n"
+            "Пожалуйста, сдайте ключ на вахту/администратору или передайте коллеге через меню /start."
+        )
+        dm_sent = await send_teacher_dm(row["holder_tg_id"], dm_text)
+        await db.execute(
+            """
+            INSERT INTO audit_logs (key_id, key_name_snapshot, target_user_id, action, details, created_at)
+            VALUES (?, ?, ?, 'reminder', ?, ?)
+            """,
+            (
+                key_id,
+                row["name"],
+                row["holder_id"],
+                f"Администратор отправил напоминание по ключу «{row['name']}» → {row['holder_name']}"
+                + (" (доставлено в Telegram)" if dm_sent else " (Telegram не привязан/бот офлайн)"),
+                ts,
+            ),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    await realtime_manager.broadcast_event(
+        "reminder",
+        f"Напоминание: «{row['name']}»",
+        f"Преподавателю {row['holder_name']}",
+        key_name=row["name"],
+    )
+    return {"key_name": row["name"], "holder_name": row["holder_name"], "dm_sent": dm_sent}
+
+
+async def remind_user_keys(user_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        cur_u = await db.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+        u = await cur_u.fetchone()
+        if not u:
+            raise BusinessError("Преподаватель не найден.")
+
+        cur_k = await db.execute(
+            "SELECT * FROM keys WHERE current_holder_id = ? ORDER BY issued_at ASC",
+            (user_id,),
+        )
+        keys = [dict(r) for r in await cur_k.fetchall()]
+        if not keys:
+            raise BusinessError("У этого преподавателя сейчас нет ключей на руках.")
+
+        lines = [
+            "🔔 <b>НАПОМИНАНИЕ ОТ АДМИНИСТРАТОРА</b>",
+            "━━━━━━━━━━━━━━━",
+            "На вас числятся ключи:",
+        ]
+        for idx, item in enumerate(keys, start=1):
+            lines.append(
+                f"{idx}. <code>{html.escape(item['name'])}</code> "
+                f"(с <code>{html.escape(format_short_time(item['issued_at']))}</code>)"
+            )
+        lines.append("")
+        lines.append("Пожалуйста, сдайте ключи или передайте коллегам через меню /start.")
+
+        dm_sent = await send_teacher_dm(u["telegram_id"], "\n".join(lines))
+        key_names = ", ".join(k["name"] for k in keys)
+        await db.execute(
+            """
+            INSERT INTO audit_logs (key_name_snapshot, target_user_id, action, details, created_at)
+            VALUES (?, ?, 'reminder', ?, ?)
+            """,
+            (
+                key_names,
+                user_id,
+                f"Персональное напоминание преподавателю {u['full_name']} ({key_names})",
+                ts,
+            ),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    await realtime_manager.broadcast_event(
+        "reminder",
+        f"Напоминание преподавателю",
+        f"{u['full_name']} ({len(keys)} ключ.)",
+        key_name=key_names,
+    )
+    return {"holder_name": u["full_name"], "keys_count": len(keys), "dm_sent": dm_sent}
 
 
 async def list_pending_returns() -> list[dict[str, Any]]:
@@ -882,6 +1215,11 @@ async def send_eod_reminders(manual: bool = False) -> dict[str, Any]:
         await db.close()
 
     await notify_admin_eod_summary(rows, ts)
+    await realtime_manager.broadcast_event(
+        "reminder",
+        "Массовое напоминание о возврате",
+        f"Открытых ключей: {len(rows)}, отправлено в Telegram: {sent_dms}",
+    )
     return {"unreturned_count": len(rows), "sent_dms": sent_dms, "timestamp": ts}
 
 
@@ -903,9 +1241,11 @@ async def create_key(name: str, access_level: str) -> dict[str, Any]:
         )
         await db.commit()
         cur_res = await db.execute("SELECT * FROM keys WHERE id = ?", (cur_ins.lastrowid,))
-        return dict(await cur_res.fetchone())
+        created = dict(await cur_res.fetchone())
     finally:
         await db.close()
+    await realtime_manager.broadcast_event("key_created", f"Добавлен ключ «{created['name']}»", "", key_name=created["name"])
+    return created
 
 
 async def update_key(key_id: int, name: str, access_level: str) -> dict[str, Any]:
@@ -925,9 +1265,11 @@ async def update_key(key_id: int, name: str, access_level: str) -> dict[str, Any
         row = await cur_res.fetchone()
         if not row:
             raise BusinessError("Ключ не найден.")
-        return dict(row)
+        updated = dict(row)
     finally:
         await db.close()
+    await realtime_manager.broadcast_event("key_updated", f"Обновлён ключ «{updated['name']}»", "", key_name=updated["name"])
+    return updated
 
 
 async def delete_key(key_id: int) -> None:
@@ -941,8 +1283,10 @@ async def delete_key(key_id: int) -> None:
             raise BusinessError(f"Нельзя удалить ключ «{row['name']}», пока он не возвращён.")
         await db.execute("DELETE FROM keys WHERE id = ?", (key_id,))
         await db.commit()
+        deleted_name = row["name"]
     finally:
         await db.close()
+    await realtime_manager.broadcast_event("key_deleted", f"Удалён ключ «{deleted_name}»", "", key_name=deleted_name)
 
 
 async def list_users() -> list[dict[str, Any]]:
@@ -1007,9 +1351,11 @@ async def create_user(
         )
         await db.commit()
         cur_res = await db.execute("SELECT * FROM users WHERE id = ?", (cur_ins.lastrowid,))
-        return dict(await cur_res.fetchone())
+        created_user = dict(await cur_res.fetchone())
     finally:
         await db.close()
+    await realtime_manager.broadcast_event("user_created", f"Добавлен сотрудник", created_user["full_name"])
+    return created_user
 
 
 async def update_user(
@@ -1060,9 +1406,28 @@ async def update_user(
         row = await cur_res.fetchone()
         if not row:
             raise BusinessError("Пользователь не найден.")
-        return dict(row)
+        updated_user = dict(row)
     finally:
         await db.close()
+    await realtime_manager.broadcast_event("user_updated", "Обновлён профиль", updated_user["full_name"])
+    return updated_user
+
+
+async def regenerate_user_bind_code(user_id: int) -> dict[str, Any]:
+    new_code = generate_bind_code()
+    db = await get_db()
+    try:
+        cur = await db.execute("SELECT id FROM users WHERE id = ?", (user_id,))
+        if not await cur.fetchone():
+            raise BusinessError("Пользователь не найден.")
+        await db.execute("UPDATE users SET bind_code = ?, telegram_id = NULL WHERE id = ?", (new_code, user_id))
+        await db.commit()
+        cur_res = await db.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+        updated_user = dict(await cur_res.fetchone())
+    finally:
+        await db.close()
+    await realtime_manager.broadcast_event("user_updated", "Сброшена привязка Telegram", updated_user["full_name"])
+    return updated_user
 
 
 async def list_audit_logs(action: str = "", search: str = "", limit: int = 120) -> list[dict[str, Any]]:
@@ -1157,4 +1522,6 @@ async def update_settings(admin_chat_id: str, eod_reminder_time: str) -> dict[st
         await db.commit()
     finally:
         await db.close()
-    return await get_settings_dict()
+    res = await get_settings_dict()
+    await realtime_manager.broadcast_event("settings_updated", "Обновлены настройки бота", f"Напоминание: {formatted_time}")
+    return res

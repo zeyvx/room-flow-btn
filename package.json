@@ -7,7 +7,7 @@
     "dev": "python3 -m uvicorn app.main:app --host 0.0.0.0 --port 3000",
     "start": "python3 -m uvicorn app.main:app --host 0.0.0.0 --port 3000",
     "build": "python3 -m compileall -q app",
-    "lint": "python3 -m py_compile app/__init__.py app/db.py app/auth.py app/notifications.py app/services.py app/bot.py app/scheduler.py app/main.py"
+    "lint": "python3 -m py_compile app/__init__.py app/db.py app/auth.py app/realtime.py app/notifications.py app/services.py app/bot.py app/scheduler.py app/main.py"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

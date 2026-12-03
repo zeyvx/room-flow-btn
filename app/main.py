@@ -10,7 +10,7 @@ from typing import Any
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -22,14 +22,18 @@ from app.auth import (
     create_session_token,
     get_auth_state,
     require_admin,
+    verify_session_token,
 )
 from app.bot import router as bot_router
 from app.db import init_db
-from app.notifications import set_bot_instance
+from app.notifications import send_test_admin_notification, set_bot_instance
+from app.realtime import realtime_manager
 from app.scheduler import eod_reminder_loop
 from app.services import (
     BusinessError,
+    admin_cancel_transfer,
     admin_force_return,
+    admin_issue_key,
     create_key,
     create_user,
     delete_key,
@@ -39,7 +43,11 @@ from app.services import (
     list_audit_logs,
     list_keys_with_holders,
     list_pending_returns,
+    list_pending_transfers,
     list_users,
+    regenerate_user_bind_code,
+    remind_key_holder,
+    remind_user_keys,
     resolve_return,
     send_eod_reminders,
     update_key,
@@ -161,6 +169,10 @@ class SettingsPayload(BaseModel):
     eod_reminder_time: str = "19:00"
 
 
+class IssueKeyPayload(BaseModel):
+    user_id: int
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request=request, name="index.html")
@@ -197,11 +209,34 @@ async def auth_login(payload: AuthPayload) -> dict[str, Any]:
     return {"token": token}
 
 
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    token = websocket.query_params.get("token", "").strip()
+    if not token or not verify_session_token(token):
+        await websocket.close(code=4401)
+        return
+
+    await realtime_manager.connect(websocket)
+    try:
+        await websocket.send_json({"type": "connected", "bot": _bot_status})
+        while True:
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        realtime_manager.disconnect(websocket)
+
+
 @app.get("/api/dashboard")
 async def dashboard(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     keys = await list_keys_with_holders()
     users = await list_users()
     pending_returns = await list_pending_returns()
+    pending_transfers = await list_pending_transfers()
     audit_logs = await list_audit_logs(limit=60)
     notifications = await list_admin_notifications(limit=30)
     settings = await get_settings_dict()
@@ -210,10 +245,12 @@ async def dashboard(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str
         "keys": keys,
         "users": users,
         "pending_returns": pending_returns,
+        "pending_transfers": pending_transfers,
         "audit_logs": audit_logs,
         "notifications": notifications,
         "settings": settings,
         "bot": _bot_status,
+        "ws_clients": realtime_manager.count(),
     }
 
 
@@ -248,6 +285,32 @@ async def api_delete_key(key_id: int, _admin: dict[str, Any] = Depends(require_a
 async def api_force_return(key_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     try:
         return await admin_force_return(key_id)
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/keys/{key_id}/issue")
+async def api_issue_key(
+    key_id: int, payload: IssueKeyPayload, _admin: dict[str, Any] = Depends(require_admin)
+) -> dict[str, Any]:
+    try:
+        return await admin_issue_key(key_id, payload.user_id)
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/keys/{key_id}/remind")
+async def api_remind_key(key_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return await remind_key_holder(key_id)
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/transfers/{tx_id}/cancel")
+async def api_cancel_transfer(tx_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return await admin_cancel_transfer(tx_id)
     except BusinessError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -324,6 +387,22 @@ async def api_audit_csv(_admin: dict[str, Any] = Depends(require_admin)) -> Resp
     )
 
 
+@app.post("/api/users/{user_id}/remind")
+async def api_remind_user(user_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return await remind_user_keys(user_id)
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/users/{user_id}/regenerate-code")
+async def api_regenerate_code(user_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return await regenerate_user_bind_code(user_id)
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.put("/api/settings")
 async def api_update_settings(
     payload: SettingsPayload, _admin: dict[str, Any] = Depends(require_admin)
@@ -337,3 +416,8 @@ async def api_update_settings(
 @app.post("/api/reminders/trigger")
 async def api_trigger_reminders(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     return await send_eod_reminders(manual=True)
+
+
+@app.post("/api/notifications/test")
+async def api_test_admin_notification(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    return await send_test_admin_notification()

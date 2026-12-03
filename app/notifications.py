@@ -172,23 +172,48 @@ async def notify_admin_return_request(
         f"<b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
         f"<b>Сдаёт:</b> {_format_user_line(user_name, username)}\n"
         f"<b>Запрос отправлен:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
-        "<i>Подтвердите фактическое получение ключа от преподавателя.</i>"
+        "<i>Подтвердите или отклоните возврат в веб-панели администратора RoomFlow.</i>"
     )
-    markup = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Подтвердить возврат",
-                    callback_data=f"retadm:{return_id}:confirm",
-                ),
-                InlineKeyboardButton(
-                    text="❌ Отклонить",
-                    callback_data=f"retadm:{return_id}:reject",
-                ),
-            ]
-        ]
+    await _record_and_send_admin("return_request", f"Запрос возврата: {key_name}", text)
+
+
+async def send_test_admin_notification() -> dict[str, Any]:
+    ts = now_iso()
+    text = (
+        "🔔 <b>ПРОВЕРКА УВЕДОМЛЕНИЙ ROOMFLOW</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        "Веб-панель администратора успешно связана с Telegram-ботом.\n"
+        f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
     )
-    await _record_and_send_admin("return_request", f"Запрос возврата: {key_name}", text, reply_markup=markup)
+    bot = get_bot_instance()
+    targets = await _get_admin_chat_targets()
+    delivered = 0
+    if bot is not None:
+        for chat_id in targets:
+            try:
+                await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
+                delivered += 1
+            except Exception as exc:
+                logger.warning("Failed test notification to %s: %s", chat_id, exc)
+
+    db = await get_db()
+    try:
+        await db.execute(
+            """
+            INSERT INTO admin_notifications (event_type, title, html_body, delivered_telegram, created_at)
+            VALUES ('test', 'Тестовое уведомление', ?, ?, ?)
+            """,
+            (text, 1 if delivered > 0 else 0, ts),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    return {
+        "bot_running": bot is not None,
+        "targets_count": len(targets),
+        "delivered_count": delivered,
+    }
 
 
 async def notify_admin_return_resolved(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import logging
 import math
+import os
 from typing import Any
 
 from aiogram import F, Router
@@ -15,7 +16,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from app.db import format_short_time
 from app.services import (
     BusinessError,
-    admin_force_return,
     bind_user_by_code,
     cancel_transfer,
     get_key_by_id,
@@ -24,20 +24,16 @@ from app.services import (
     get_user_by_telegram,
     list_active_colleagues,
     list_keys_with_holders,
-    list_pending_returns,
     pickup_key,
     request_return,
     request_transfer,
-    resolve_return,
     respond_transfer,
-    send_eod_reminders,
 )
 
 logger = logging.getLogger("roomflow.bot")
 
 KEYS_PER_PAGE = 6
 TEACHERS_PER_PAGE = 6
-ADMIN_KEYS_PER_PAGE = 6
 
 
 class MenuCB(CallbackData, prefix="menu"):
@@ -53,13 +49,6 @@ class KeysPageCB(CallbackData, prefix="kpage"):
 class KeyActionCB(CallbackData, prefix="kact"):
     key_id: int
     action: str
-
-
-class AdminKeyCB(CallbackData, prefix="admkey"):
-    key_id: int
-    action: str
-    flt: str
-    page: int
 
 
 class TeacherPageCB(CallbackData, prefix="tpage"):
@@ -82,11 +71,6 @@ class TransferRespCB(CallbackData, prefix="txresp"):
     decision: str
 
 
-class ReturnAdminCB(CallbackData, prefix="retadm"):
-    ret_id: int
-    decision: str
-
-
 class NoopCB(CallbackData, prefix="noop"):
     tag: str
 
@@ -101,6 +85,23 @@ def _short_name(full_name: str) -> str:
     if len(parts) == 2:
         return f"{parts[0]} {parts[1][0]}."
     return full_name
+
+
+def _admin_web_panel_text(user: dict[str, Any]) -> str:
+    app_url = os.getenv("APP_URL", "").strip()
+    url_line = ""
+    if app_url and app_url != "MY_APP_URL" and app_url.startswith(("http://", "https://")):
+        url_line = f"\n🌐 <b>Адрес веб-панели:</b> {html.escape(app_url)}\n"
+    return (
+        "🛡 <b>RoomFlow — Аккаунт администратора</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"👤 <b>{html.escape(user['full_name'])}</b>\n\n"
+        "Управление ключами, подтверждение возвратов, выдача и напоминания выполняются "
+        "через <b>веб-панель администратора RoomFlow</b>.\n"
+        f"{url_line}\n"
+        "Этот бот предназначен для преподавателей; сюда могут приходить только информационные уведомления о событиях.\n"
+        "Для получения ID чата используйте команду <code>/myid</code>."
+    )
 
 
 async def _safe_edit(message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
@@ -126,53 +127,7 @@ async def _send_fresh_below(
     await message.answer(text, parse_mode="HTML", reply_markup=reply_markup)
 
 
-async def _build_admin_home_view(user: dict[str, Any], notice: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
-    all_keys = await list_keys_with_holders()
-    pending_returns = await list_pending_returns()
-
-    avail_cnt = sum(1 for k in all_keys if k["status"] == "available")
-    issued_cnt = sum(1 for k in all_keys if k["status"] == "issued")
-    pend_cnt = len(pending_returns)
-
-    lines = [
-        "🛡 <b>RoomFlow — Панель администратора</b>",
-        "━━━━━━━━━━━━━━━",
-        f"👤 <b>{html.escape(user['full_name'])}</b>",
-        "",
-        f"🟢 Свободно: <b>{avail_cnt}</b> · 🔴 Выдано: <b>{issued_cnt}</b> · ⏳ На возврате: <b>{pend_cnt}</b>",
-    ]
-    if notice:
-        lines.extend(["", f"<i>{html.escape(notice)}</i>"])
-
-    builder = InlineKeyboardBuilder()
-    ret_label = f"⏳ Заявки на возврат ({pend_cnt})" if pend_cnt else "⏳ Заявки на возврат"
-    builder.row(
-        InlineKeyboardButton(
-            text="📋 Статус всех ключей",
-            callback_data=KeysPageCB(mode="admin_status", flt="all", page=1).pack(),
-        ),
-        InlineKeyboardButton(
-            text=ret_label,
-            callback_data=MenuCB(action="admin_returns").pack(),
-        ),
-    )
-    builder.row(
-        InlineKeyboardButton(
-            text="🔔 Напомнить о возврате",
-            callback_data=MenuCB(action="admin_remind").pack(),
-        ),
-        InlineKeyboardButton(
-            text="🔄 Обновить",
-            callback_data=MenuCB(action="home").pack(),
-        ),
-    )
-    return "\n".join(lines), builder.as_markup()
-
-
 async def _build_home_view(user: dict[str, Any], notice: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
-    if user["role"] == "admin":
-        return await _build_admin_home_view(user, notice=notice)
-
     state = await get_teacher_active_state(user["id"])
     held_keys = state["held_keys"]
     self_picked_count = state["self_picked_count"]
@@ -197,7 +152,7 @@ async def _build_home_view(user: dict[str, Any], notice: str | None = None) -> t
             since = format_short_time(k["issued_at"])
             status_suffix = ""
             if k.get("pending_return"):
-                status_suffix = " · <i>⏳ ждёт админа</i>"
+                status_suffix = " · <i>⏳ ждёт подтверждения админа</i>"
             elif k.get("outgoing_transfer"):
                 to_short = _short_name(k["outgoing_transfer"]["to_name"])
                 status_suffix = f" · <i>⏳ передаётся → {html.escape(to_short)}</i>"
@@ -308,7 +263,7 @@ async def _build_key_manage_view(user: dict[str, Any], key_id: int) -> tuple[str
 
     builder = InlineKeyboardBuilder()
     if target_key.get("pending_return"):
-        lines.append("⏳ <b>Статус:</b> заявка на возврат отправлена администратору.")
+        lines.append("⏳ <b>Статус:</b> заявка на возврат ожидает подтверждения в веб-панели администратора.")
     elif target_key.get("outgoing_transfer"):
         tx = target_key["outgoing_transfer"]
         lines.append(
@@ -437,7 +392,8 @@ async def _build_return_confirm_view(key_row: dict[str, Any]) -> tuple[str, Inli
         "↩️ <b>Сдача ключа администратору</b>\n"
         "━━━━━━━━━━━━━━━\n"
         f"<b>Ключ:</b> <code>{html.escape(key_row['name'])}</code>\n\n"
-        "Передайте физический ключ администратору / на вахту и отправьте заявку на подтверждение возврата."
+        "Передайте физический ключ администратору / на вахту и отправьте заявку. "
+        "Администратор подтвердит возврат в веб-панели."
     )
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -567,143 +523,6 @@ async def _build_incoming_transfers_view(user: dict[str, Any]) -> tuple[str, Inl
     return text, builder.as_markup()
 
 
-async def _build_admin_status_view(page: int, flt: str = "all") -> tuple[str, InlineKeyboardMarkup]:
-    all_keys = await list_keys_with_holders()
-    issued_cnt = sum(1 for k in all_keys if k["status"] == "issued")
-    pending_ret_cnt = sum(1 for k in all_keys if k["status"] == "pending_return")
-    avail_cnt = sum(1 for k in all_keys if k["status"] == "available")
-
-    if flt == "issued":
-        keys = [k for k in all_keys if k["status"] == "issued"]
-    elif flt == "pending":
-        keys = [k for k in all_keys if k["status"] == "pending_return"]
-    elif flt == "free":
-        keys = [k for k in all_keys if k["status"] == "available"]
-    else:
-        keys = all_keys
-
-    total_pages = max(1, math.ceil(len(keys) / ADMIN_KEYS_PER_PAGE))
-    page = max(1, min(page, total_pages))
-    start = (page - 1) * ADMIN_KEYS_PER_PAGE
-    chunk = keys[start : start + ADMIN_KEYS_PER_PAGE]
-
-    lines = [
-        "📋 <b>Статус всех ключей (Админ)</b>",
-        "━━━━━━━━━━━━━━━",
-        f"🟢 Свободно: <b>{avail_cnt}</b> · 🔴 Выдано: <b>{issued_cnt}</b> · 🟡 Возврат: <b>{pending_ret_cnt}</b>",
-        "",
-    ]
-
-    builder = InlineKeyboardBuilder()
-    builder.row(
-        InlineKeyboardButton(
-            text=f"{'• ' if flt == 'all' else ''}Все",
-            callback_data=KeysPageCB(mode="admin_status", flt="all", page=1).pack(),
-        ),
-        InlineKeyboardButton(
-            text=f"{'• ' if flt == 'issued' else ''}Выданы",
-            callback_data=KeysPageCB(mode="admin_status", flt="issued", page=1).pack(),
-        ),
-        InlineKeyboardButton(
-            text=f"{'• ' if flt == 'pending' else ''}Возврат",
-            callback_data=KeysPageCB(mode="admin_status", flt="pending", page=1).pack(),
-        ),
-        InlineKeyboardButton(
-            text=f"{'• ' if flt == 'free' else ''}Свободны",
-            callback_data=KeysPageCB(mode="admin_status", flt="free", page=1).pack(),
-        ),
-    )
-
-    if not chunk:
-        lines.append("<i>По выбранному фильтру ключей нет.</i>")
-    else:
-        for k in chunk:
-            if k["status"] == "available":
-                lines.append(f"🟢 <code>{html.escape(k['name'])}</code> — <i>доступно</i>")
-            elif k["status"] == "pending_return":
-                holder = html.escape(_short_name(k["holder_name"] or "—"))
-                lines.append(
-                    f"🟡 <code>{html.escape(k['name'])}</code> — <b>{holder}</b> (<i>ожидает возврата</i>)"
-                )
-                if k.get("pending_return_id"):
-                    builder.row(
-                        InlineKeyboardButton(
-                            text=f"✅ Принять возврат: {k['name']}",
-                            callback_data=ReturnAdminCB(ret_id=k["pending_return_id"], decision="confirm").pack(),
-                        )
-                    )
-            else:
-                holder = html.escape(_short_name(k["holder_name"] or "—"))
-                via = "сам" if k.get("acquired_via", "pickup") == "pickup" else "передача"
-                since = html.escape(format_short_time(k["issued_at"]))
-                lines.append(f"🔴 <code>{html.escape(k['name'])}</code> — <b>{holder}</b> ({via}, <code>{since}</code>)")
-                builder.row(
-                    InlineKeyboardButton(
-                        text=f"↩️ Вернуть в базу: {k['name']}",
-                        callback_data=AdminKeyCB(key_id=k["id"], action="force_return", flt=flt, page=page).pack(),
-                    )
-                )
-
-    nav_row: list[InlineKeyboardButton] = []
-    if page > 1:
-        nav_row.append(
-            InlineKeyboardButton(
-                text="◀️ Назад",
-                callback_data=KeysPageCB(mode="admin_status", flt=flt, page=page - 1).pack(),
-            )
-        )
-    nav_row.append(InlineKeyboardButton(text=f"{page} / {total_pages}", callback_data=NoopCB(tag="adm").pack()))
-    if page < total_pages:
-        nav_row.append(
-            InlineKeyboardButton(
-                text="Вперёд ▶️",
-                callback_data=KeysPageCB(mode="admin_status", flt=flt, page=page + 1).pack(),
-            )
-        )
-    builder.row(*nav_row)
-    builder.row(
-        InlineKeyboardButton(
-            text="🔄 Обновить",
-            callback_data=KeysPageCB(mode="admin_status", flt=flt, page=page).pack(),
-        ),
-        InlineKeyboardButton(text="🏠 В меню", callback_data=MenuCB(action="home").pack()),
-    )
-    return "\n".join(lines), builder.as_markup()
-
-
-async def _build_admin_returns_view() -> tuple[str, InlineKeyboardMarkup]:
-    pending = await list_pending_returns()
-    builder = InlineKeyboardBuilder()
-
-    if not pending:
-        text = (
-            "⏳ <b>Заявки на возврат</b>\n"
-            "━━━━━━━━━━━━━━━\n"
-            "<i>Активных заявок на подтверждение возврата сейчас нет.</i>"
-        )
-    else:
-        lines = ["⏳ <b>Заявки на возврат ключей</b>", "━━━━━━━━━━━━━━━"]
-        for rr in pending:
-            lines.append(
-                f"📥 <code>{html.escape(rr['key_name'])}</code> — сдаёт <b>{html.escape(rr['holder_name'])}</b> "
-                f"(<code>{html.escape(format_short_time(rr['created_at']))}</code>)"
-            )
-            builder.row(
-                InlineKeyboardButton(
-                    text=f"✅ Принять: {rr['key_name']}",
-                    callback_data=ReturnAdminCB(ret_id=rr["id"], decision="confirm").pack(),
-                ),
-                InlineKeyboardButton(
-                    text="❌ Отклонить",
-                    callback_data=ReturnAdminCB(ret_id=rr["id"], decision="reject").pack(),
-                ),
-            )
-        text = "\n".join(lines)
-
-    builder.row(InlineKeyboardButton(text="🏠 В меню", callback_data=MenuCB(action="home").pack()))
-    return text, builder.as_markup()
-
-
 async def _resolve_user_or_deny(tg_user_id: int, username: str | None) -> dict[str, Any] | None:
     user = await get_user_by_telegram(tg_user_id, username)
     if user and user["is_active"]:
@@ -732,6 +551,9 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
     if command.args:
         try:
             user = await bind_user_by_code(tg_id, username, command.args)
+            if user["role"] == "admin":
+                await message.answer(_admin_web_panel_text(user), parse_mode="HTML")
+                return
             text, markup = await _build_home_view(user)
             await message.answer(text, parse_mode="HTML", reply_markup=markup)
             return
@@ -752,6 +574,10 @@ async def cmd_start(message: Message, command: CommandObject) -> None:
         )
         return
 
+    if user["role"] == "admin":
+        await message.answer(_admin_web_panel_text(user), parse_mode="HTML")
+        return
+
     text, markup = await _build_home_view(user)
     await message.answer(text, parse_mode="HTML", reply_markup=markup)
 
@@ -765,6 +591,9 @@ async def msg_bind_code(message: Message) -> None:
         return
     try:
         user = await bind_user_by_code(message.from_user.id, message.from_user.username, message.text)
+        if user["role"] == "admin":
+            await message.answer(_admin_web_panel_text(user), parse_mode="HTML")
+            return
         text, markup = await _build_home_view(user)
         await message.answer(text, parse_mode="HTML", reply_markup=markup)
     except BusinessError:
@@ -785,6 +614,11 @@ async def cb_menu(callback: CallbackQuery, callback_data: MenuCB) -> None:
         await callback.answer("Ваш аккаунт не активен или не привязан.", show_alert=True)
         return
 
+    if user["role"] == "admin":
+        await callback.answer("Управление администратора перенесено в веб-панель RoomFlow.", show_alert=True)
+        await _safe_edit(callback.message, _admin_web_panel_text(user), reply_markup=None)
+        return
+
     action = callback_data.action
     if action == "blocked_take":
         state = await get_teacher_active_state(user["id"])
@@ -796,39 +630,10 @@ async def cb_menu(callback: CallbackQuery, callback_data: MenuCB) -> None:
         )
         return
 
-    if action == "admin_remind":
-        if user["role"] != "admin":
-            await callback.answer("Доступно только администратору.", show_alert=True)
-            return
-        res = await send_eod_reminders(manual=True)
-        await callback.answer(
-            f"Отправлено напоминаний: {res['sent_dms']} (открытых ключей: {res['unreturned_count']}).",
-            show_alert=True,
-        )
-        text, markup = await _build_admin_home_view(
-            user,
-            notice=f"Напоминание отправлено (открытых ключей: {res['unreturned_count']}).",
-        )
-        await _send_fresh_below(callback.message, text, markup)
-        return
-
     if action == "home":
         text, markup = await _build_home_view(user)
     elif action == "incoming":
-        if user["role"] == "admin":
-            text, markup = await _build_admin_home_view(user)
-        else:
-            text, markup = await _build_incoming_transfers_view(user)
-    elif action == "admin_status":
-        if user["role"] != "admin":
-            await callback.answer("Раздел «Статус всех ключей» доступен только администратору.", show_alert=True)
-            return
-        text, markup = await _build_admin_status_view(page=1, flt="all")
-    elif action == "admin_returns":
-        if user["role"] != "admin":
-            await callback.answer("Доступно только администратору.", show_alert=True)
-            return
-        text, markup = await _build_admin_returns_view()
+        text, markup = await _build_incoming_transfers_view(user)
     else:
         text, markup = await _build_home_view(user)
 
@@ -845,53 +650,23 @@ async def cb_keys_page(callback: CallbackQuery, callback_data: KeysPageCB) -> No
         await callback.answer("Доступ запрещён.", show_alert=True)
         return
 
-    if callback_data.mode == "admin_status":
-        if user["role"] != "admin":
-            await callback.answer("Раздел «Статус всех ключей» доступен только администратору.", show_alert=True)
-            return
-        text, markup = await _build_admin_status_view(callback_data.page, callback_data.flt)
-    else:
-        if user["role"] == "admin":
-            await callback.answer("Администратор не берёт ключи как преподаватель.", show_alert=True)
-            return
-        state = await get_teacher_active_state(user["id"])
-        if state["self_picked_count"] >= 1:
-            self_key = state["self_picked_key"]
-            await callback.answer(
-                f"Вы уже взяли 1 ключ самостоятельно («{self_key['name']}»). Второй ключ нельзя взять самому — его может только передать коллега.",
-                show_alert=True,
-            )
-            return
-        text, markup = await _build_take_keys_view(callback_data.page, callback_data.flt)
+    if user["role"] == "admin":
+        await callback.answer("Управление администратора выполняется через веб-панель RoomFlow.", show_alert=True)
+        await _safe_edit(callback.message, _admin_web_panel_text(user), reply_markup=None)
+        return
 
+    state = await get_teacher_active_state(user["id"])
+    if state["self_picked_count"] >= 1:
+        self_key = state["self_picked_key"]
+        await callback.answer(
+            f"Вы уже взяли 1 ключ самостоятельно («{self_key['name']}»). Второй ключ нельзя взять самому — его может только передать коллега.",
+            show_alert=True,
+        )
+        return
+
+    text, markup = await _build_take_keys_view(callback_data.page, callback_data.flt)
     await _safe_edit(callback.message, text, reply_markup=markup)
     await callback.answer()
-
-
-@router.callback_query(AdminKeyCB.filter())
-async def cb_admin_key_action(callback: CallbackQuery, callback_data: AdminKeyCB) -> None:
-    if not callback.from_user or not callback.message:
-        return
-    user = await _resolve_user_or_deny(callback.from_user.id, callback.from_user.username)
-    if not user or user["role"] != "admin":
-        await callback.answer("Доступно только администратору.", show_alert=True)
-        return
-
-    if callback_data.action == "force_return":
-        try:
-            try:
-                await callback.message.delete()
-            except TelegramBadRequest:
-                pass
-            res = await admin_force_return(
-                callback_data.key_id,
-                admin_label=user["full_name"],
-            )
-            await callback.answer(f"Ключ «{res['key_name']}» возвращён в статус «доступно».", show_alert=False)
-            text, markup = await _build_admin_status_view(callback_data.page, callback_data.flt)
-            await _send_fresh_below(callback.message, text, markup, delete_old=False)
-        except BusinessError as exc:
-            await callback.answer(str(exc), show_alert=True)
 
 
 @router.callback_query(KeyActionCB.filter())
@@ -904,7 +679,7 @@ async def cb_key_action(callback: CallbackQuery, callback_data: KeyActionCB) -> 
         return
 
     if user["role"] == "admin":
-        await callback.answer("Эта операция доступна только преподавателям.", show_alert=True)
+        await callback.answer("Администратор работает через веб-панель RoomFlow.", show_alert=True)
         return
 
     act = callback_data.action
@@ -994,7 +769,7 @@ async def cb_teacher_page(callback: CallbackQuery, callback_data: TeacherPageCB)
     if not callback.from_user or not callback.message:
         return
     user = await _resolve_user_or_deny(callback.from_user.id, callback.from_user.username)
-    if not user:
+    if not user or user["role"] == "admin":
         await callback.answer("Доступ запрещён.", show_alert=True)
         return
     text, markup = await _build_transfer_teachers_view(user, callback_data.key_id, callback_data.page)
@@ -1007,7 +782,7 @@ async def cb_transfer_target(callback: CallbackQuery, callback_data: TransferTar
     if not callback.from_user or not callback.message:
         return
     user = await _resolve_user_or_deny(callback.from_user.id, callback.from_user.username)
-    if not user:
+    if not user or user["role"] == "admin":
         await callback.answer("Доступ запрещён.", show_alert=True)
         return
 
@@ -1036,7 +811,7 @@ async def cb_transfer_confirm(callback: CallbackQuery, callback_data: TransferCo
     if not callback.from_user or not callback.message:
         return
     user = await _resolve_user_or_deny(callback.from_user.id, callback.from_user.username)
-    if not user:
+    if not user or user["role"] == "admin":
         await callback.answer("Доступ запрещён.", show_alert=True)
         return
 
@@ -1060,7 +835,7 @@ async def cb_transfer_response(callback: CallbackQuery, callback_data: TransferR
     if not callback.from_user or not callback.message:
         return
     user = await _resolve_user_or_deny(callback.from_user.id, callback.from_user.username)
-    if not user:
+    if not user or user["role"] == "admin":
         await callback.answer("Доступ запрещён.", show_alert=True)
         return
 
@@ -1098,55 +873,12 @@ async def cb_transfer_response(callback: CallbackQuery, callback_data: TransferR
         await callback.answer(str(exc), show_alert=True)
 
 
-@router.callback_query(ReturnAdminCB.filter())
-async def cb_return_admin(callback: CallbackQuery, callback_data: ReturnAdminCB) -> None:
-    if not callback.from_user or not callback.message:
+@router.callback_query()
+async def cb_fallback_legacy(callback: CallbackQuery) -> None:
+    if not callback.from_user:
         return
     user = await _resolve_user_or_deny(callback.from_user.id, callback.from_user.username)
-    if not user or user["role"] != "admin":
-        await callback.answer("Подтвердить или отклонить возврат может только администратор.", show_alert=True)
+    if user and user["role"] == "admin":
+        await callback.answer("Управление администратора перенесено в веб-панель RoomFlow.", show_alert=True)
         return
-
-    confirm = callback_data.decision == "confirm"
-    is_notif_card = "ЗАПРОС НА ВОЗВРАТ КЛЮЧА" in (callback.message.text or "")
-
-    try:
-        if not is_notif_card:
-            try:
-                await callback.message.delete()
-            except TelegramBadRequest:
-                pass
-
-        res = await resolve_return(
-            return_id=callback_data.ret_id,
-            confirm=confirm,
-            admin_user_id=user["id"],
-            admin_label=user["full_name"],
-            exclude_chat_id=callback.message.chat.id if is_notif_card else None,
-        )
-        status_label = "✅ Возврат подтверждён" if confirm else "❌ Возврат отклонён"
-        await callback.answer(f"{status_label}: «{res['key_name']}»", show_alert=True)
-
-        if is_notif_card:
-            resolved_html = (
-                f"{'✅' if confirm else '❌'} <b>{'ВОЗВРАТ ПОДТВЕРЖДЁН' if confirm else 'ВОЗВРАТ ОТКЛОНЁН'}</b>\n"
-                "━━━━━━━━━━━━━━━\n"
-                f"<b>Ключ:</b> <code>{html.escape(res['key_name'])}</code>\n"
-                f"<b>Преподаватель:</b> {html.escape(res['holder_name'])}\n"
-                f"<b>Обработал:</b> {html.escape(user['full_name'])}"
-            )
-            await _safe_edit(callback.message, resolved_html)
-            text, markup = await _build_admin_home_view(user)
-            await _send_fresh_below(callback.message, text, markup, delete_old=False)
-        else:
-            pending = await list_pending_returns()
-            if pending:
-                text, markup = await _build_admin_returns_view()
-            else:
-                text, markup = await _build_admin_home_view(
-                    user,
-                    notice=f"{status_label}: «{res['key_name']}».",
-                )
-            await _send_fresh_below(callback.message, text, markup, delete_old=False)
-    except BusinessError as exc:
-        await callback.answer(str(exc), show_alert=True)
+    await callback.answer("Кнопка устарела. Нажмите /start для обновления меню.", show_alert=True)

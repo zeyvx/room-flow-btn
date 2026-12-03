@@ -38,11 +38,12 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand-wordmark">RoomFlow</div>
+        <div class="brand-sub">Панель администратора</div>
       </div>
 
       <nav class="sidebar-nav" aria-label="Разделы администратора">
         <button type="button" class="nav-item active" data-tab="keys">
-          <span>Ключи и возвраты</span>
+          <span>Оперативный пульт</span>
           <span id="nav-returns-count" class="nav-count hidden">0</span>
         </button>
         <button type="button" class="nav-item" data-tab="users">
@@ -52,7 +53,7 @@
           <span>История и отчёты</span>
         </button>
         <button type="button" class="nav-item" data-tab="notifications">
-          <span>Уведомления и бот</span>
+          <span>Бот и уведомления</span>
         </button>
       </nav>
 
@@ -66,9 +67,14 @@
       <header class="topbar">
         <div class="topbar-left">
           <button type="button" id="mobile-menu-btn" class="btn btn-ghost mobile-only" aria-label="Меню">Меню</button>
-          <div id="topbar-breadcrumb" class="breadcrumb">RoomFlow / Ключи и возвраты</div>
+          <div id="topbar-breadcrumb" class="breadcrumb">RoomFlow / Оперативный пульт</div>
         </div>
         <div class="topbar-right">
+          <div id="ws-status-indicator" class="ws-pill ws-connecting" title="Состояние синхронизации в реальном времени">
+            <span class="ws-dot"></span>
+            <span id="ws-status-text">Подключение...</span>
+          </div>
+          <button type="button" id="quick-issue-btn" class="btn btn-secondary">Выдать ключ</button>
           <button type="button" id="primary-action-btn" class="btn btn-primary">+ Добавить ключ</button>
         </div>
       </header>
@@ -76,15 +82,15 @@
       <main class="content">
         <div id="toast-banner" class="toast hidden" role="status"></div>
 
-        <!-- Tab 1: Keys & Returns -->
+        <!-- Tab 1: Keys, Returns, Transfers & Live Stream -->
         <section id="tab-keys" class="tab-panel">
           <div class="kpi-strip" id="keys-kpi-strip"></div>
 
           <div id="pending-returns-section" class="section-block hidden">
             <div class="section-header">
               <div>
-                <h2 class="section-title">Заявки на возврат ключей</h2>
-                <p class="section-desc">Ключ переходит в статус «доступно» только после подтверждения администратором.</p>
+                <h2 class="section-title">Заявки на возврат из Telegram-бота</h2>
+                <p class="section-desc">После подтверждения ключ возвращается в базу, а преподаватель сразу получает уведомление в боте.</p>
               </div>
             </div>
             <div class="table-wrap">
@@ -102,20 +108,11 @@
             </div>
           </div>
 
-          <div class="section-block">
+          <div id="pending-transfers-section" class="section-block hidden">
             <div class="section-header">
               <div>
-                <h2 class="section-title">Состояние всех ключей</h2>
-                <p class="section-desc">Один преподаватель может держать только один ключ одновременно.</p>
-              </div>
-              <div class="toolbar-controls">
-                <input id="keys-search" type="search" class="input input-sm" placeholder="Поиск по названию или держателю..." />
-                <div class="segmented" role="tablist" aria-label="Фильтр ключей">
-                  <button type="button" class="seg-btn active" data-key-filter="all">Все</button>
-                  <button type="button" class="seg-btn" data-key-filter="available">Доступны</button>
-                  <button type="button" class="seg-btn" data-key-filter="issued">Выданы</button>
-                  <button type="button" class="seg-btn" data-key-filter="pending_return">На возврате</button>
-                </div>
+                <h2 class="section-title">Активные передачи между преподавателями</h2>
+                <p class="section-desc">Передача подтверждена отправителем и ожидает нажатия «Подтвердить получение» у получателя в Telegram.</p>
               </div>
             </div>
             <div class="table-wrap">
@@ -123,19 +120,63 @@
                 <thead>
                   <tr>
                     <th>Ключ</th>
-                    <th>Доступ</th>
-                    <th>Статус</th>
-                    <th>Ответственный</th>
-                    <th>Выдан</th>
-                    <th class="col-right">Действия</th>
+                    <th>От кого</th>
+                    <th>Кому</th>
+                    <th>Отправлено</th>
+                    <th class="col-right">Контроль</th>
                   </tr>
                 </thead>
-                <tbody id="keys-tbody"></tbody>
+                <tbody id="pending-transfers-tbody"></tbody>
               </table>
             </div>
-            <div id="keys-empty" class="empty-state hidden">
-              <p>Ключи по выбранному фильтру не найдены.</p>
+          </div>
+
+          <div class="workspace-grid">
+            <div class="section-block workspace-main">
+              <div class="section-header">
+                <div>
+                  <h2 class="section-title">Состояние всех ключей</h2>
+                  <p class="section-desc">1 свой ключ на преподавателя + дополнительные ключи по передаче от коллег.</p>
+                </div>
+                <div class="toolbar-controls">
+                  <input id="keys-search" type="search" class="input input-sm" placeholder="Поиск ключа или преподавателя..." />
+                  <div class="segmented" role="tablist" aria-label="Фильтр ключей">
+                    <button type="button" class="seg-btn active" data-key-filter="all">Все</button>
+                    <button type="button" class="seg-btn" data-key-filter="available">Доступны</button>
+                    <button type="button" class="seg-btn" data-key-filter="issued">Выданы</button>
+                    <button type="button" class="seg-btn" data-key-filter="pending_return">На возврате</button>
+                  </div>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Ключ</th>
+                      <th>Статус</th>
+                      <th>Ответственный</th>
+                      <th>Выдан</th>
+                      <th class="col-right">Действия</th>
+                    </tr>
+                  </thead>
+                  <tbody id="keys-tbody"></tbody>
+                </table>
+              </div>
+              <div id="keys-empty" class="empty-state hidden">
+                <p>Ключи по выбранному фильтру не найдены.</p>
+              </div>
             </div>
+
+            <aside class="section-block workspace-feed">
+              <div class="section-header">
+                <div>
+                  <h2 class="section-title">Живая лента: Бот и сайт</h2>
+                  <p class="section-desc">Операции обновляются мгновенно.</p>
+                </div>
+                <button type="button" id="feed-to-audit-btn" class="btn btn-ghost btn-sm">Вся история</button>
+              </div>
+              <div id="live-activity-list" class="activity-list"></div>
+            </aside>
           </div>
         </section>
 
@@ -146,11 +187,11 @@
               <div>
                 <h2 class="section-title">Преподаватели и права доступа</h2>
                 <p class="section-desc">
-                  Укажите Telegram ID или username. Для привязки без ID преподаватель отправляет боту код: <code>/start КОД</code>.
+                  Скопируйте команду <code>/start КОД</code> или откройте прямую ссылку приглашения в Telegram-бота.
                 </p>
               </div>
               <div class="toolbar-controls">
-                <input id="users-search" type="search" class="input input-sm" placeholder="Поиск по ФИО или кафедре..." />
+                <input id="users-search" type="search" class="input input-sm" placeholder="Поиск по ФИО, кафедре или @username..." />
               </div>
             </div>
             <div class="table-wrap">
@@ -159,10 +200,9 @@
                   <tr>
                     <th>Преподаватель</th>
                     <th>Telegram</th>
-                    <th>Код привязки</th>
-                    <th>Роль</th>
-                    <th>Спецключи</th>
-                    <th>Текущий ключ</th>
+                    <th>Привязка к боту</th>
+                    <th>Роль и доступ</th>
+                    <th>Ключи на руках</th>
                     <th class="col-right">Управление</th>
                   </tr>
                 </thead>
@@ -178,16 +218,18 @@
             <div class="section-header">
               <div>
                 <h2 class="section-title">История операций и отчётность</h2>
-                <p class="section-desc">Фиксация взятия, двусторонних передач, возвратов и вечерних напоминаний.</p>
+                <p class="section-desc">Полная фиксация выдач, передач, возвратов и уведомлений между ботом и веб-панелью.</p>
               </div>
               <div class="toolbar-controls">
                 <input id="audit-search" type="search" class="input input-sm" placeholder="Фильтр по ключу или деталям..." />
                 <select id="audit-action-filter" class="input input-sm">
                   <option value="">Все операции</option>
-                  <option value="pickup">Выдача</option>
+                  <option value="pickup">Взятие в боте</option>
+                  <option value="admin_issue">Выдача из веб-панели</option>
                   <option value="transfer_request">Запрос передачи</option>
                   <option value="transfer_accept">Передача подтверждена</option>
                   <option value="transfer_decline">Передача отклонена</option>
+                  <option value="transfer_cancel">Передача отменена</option>
                   <option value="return_request">Запрос возврата</option>
                   <option value="return_confirm">Возврат подтверждён</option>
                   <option value="return_reject">Возврат отклонён</option>
@@ -222,7 +264,7 @@
             <div class="section-block">
               <div class="section-header">
                 <div>
-                  <h2 class="section-title">Настройки Telegram-бота и расписания</h2>
+                  <h2 class="section-title">Взаимодействие с Telegram-ботом</h2>
                   <p class="section-desc">
                     Токен бота <code>TELEGRAM_BOT_TOKEN</code> задаётся в переменных окружения сервера.
                   </p>
@@ -231,17 +273,18 @@
               <div id="bot-status-box" class="info-list"></div>
               <form id="settings-form" class="stack-form">
                 <div class="form-row">
-                  <label for="setting-admin-chat" class="field-label">ID чата администратора (через запятую)</label>
+                  <label for="setting-admin-chat" class="field-label">ID админ-чата / группы для пассивных уведомлений</label>
                   <input id="setting-admin-chat" type="text" class="input" placeholder="Например: -1001234567890 или 123456789" />
-                  <span class="field-hint">Узнать свой ID можно командой <code>/myid</code> в чате с ботом.</span>
+                  <span class="field-hint">Узнать ID чата можно командой <code>/myid</code> в Telegram-боте. Можно указать несколько ID через запятую.</span>
                 </div>
                 <div class="form-row">
-                  <label for="setting-eod-time" class="field-label">Время вечернего напоминания о возврате</label>
+                  <label for="setting-eod-time" class="field-label">Время ежедневного напоминания о невозвращённых ключах</label>
                   <input id="setting-eod-time" type="time" class="input" value="19:00" />
                 </div>
                 <div class="form-actions">
-                  <button type="submit" class="btn btn-primary">Сохранить настройки</button>
-                  <button type="button" id="trigger-eod-btn" class="btn btn-secondary">Отправить напоминание сейчас</button>
+                  <button type="button" id="test-admin-chat-btn" class="btn btn-secondary">Проверить админ-чат</button>
+                  <button type="button" id="trigger-eod-btn" class="btn btn-secondary">Напомнить всем сейчас</button>
+                  <button type="submit" class="btn btn-primary">Сохранить</button>
                 </div>
               </form>
             </div>
@@ -249,8 +292,8 @@
             <div class="section-block">
               <div class="section-header">
                 <div>
-                  <h2 class="section-title">Журнал уведомлений в админ-чат</h2>
-                  <p class="section-desc">Форматированные сообщения, отправляемые ботом администратору.</p>
+                  <h2 class="section-title">Лента уведомлений в админ-чат</h2>
+                  <p class="section-desc">Сообщения, автоматически отправляемые ботом при действиях преподавателей.</p>
                 </div>
               </div>
               <div id="notifications-feed" class="notifications-feed"></div>
@@ -271,7 +314,7 @@
       <form id="modal-form" class="stack-form">
         <div id="modal-fields" class="stack-form"></div>
         <p id="modal-error" class="form-error hidden"></p>
-        <div class="form-actions">
+        <div id="modal-actions-row" class="form-actions">
           <button type="button" id="modal-cancel" class="btn btn-secondary">Отмена</button>
           <button type="submit" id="modal-submit" class="btn btn-primary">Сохранить</button>
         </div>
