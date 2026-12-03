@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -72,6 +73,12 @@ async def _run_bot_polling(token: str) -> None:
     set_bot_instance(bot)
     try:
         me = await bot.get_me()
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Главное меню ключей"),
+                BotCommand(command="myid", description="Показать Telegram ID и Chat ID"),
+            ]
+        )
         _bot_status["configured"] = True
         _bot_status["running"] = True
         _bot_status["username"] = me.username

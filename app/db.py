@@ -57,6 +57,7 @@ async def init_db() -> None:
                 access_level TEXT NOT NULL CHECK(access_level IN ('standard', 'restricted')) DEFAULT 'standard',
                 status TEXT NOT NULL CHECK(status IN ('available', 'issued', 'pending_return')) DEFAULT 'available',
                 current_holder_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                acquired_via TEXT NOT NULL CHECK(acquired_via IN ('pickup', 'transfer')) DEFAULT 'pickup',
                 issued_at TEXT,
                 created_at TEXT NOT NULL
             );
@@ -66,6 +67,7 @@ async def init_db() -> None:
                 key_id INTEGER NOT NULL REFERENCES keys(id) ON DELETE CASCADE,
                 from_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 to_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                sender_confirmed INTEGER NOT NULL DEFAULT 1,
                 status TEXT NOT NULL CHECK(status IN ('pending', 'accepted', 'declined', 'cancelled')) DEFAULT 'pending',
                 created_at TEXT NOT NULL,
                 resolved_at TEXT
@@ -107,6 +109,17 @@ async def init_db() -> None:
             );
             """
         )
+
+        # Safe migrations for pre-existing databases
+        cur_kcols = await db.execute("PRAGMA table_info(keys)")
+        kcols = {r["name"] for r in await cur_kcols.fetchall()}
+        if "acquired_via" not in kcols:
+            await db.execute("ALTER TABLE keys ADD COLUMN acquired_via TEXT NOT NULL DEFAULT 'pickup'")
+
+        cur_tcols = await db.execute("PRAGMA table_info(transfer_requests)")
+        tcols = {r["name"] for r in await cur_tcols.fetchall()}
+        if "sender_confirmed" not in tcols:
+            await db.execute("ALTER TABLE transfer_requests ADD COLUMN sender_confirmed INTEGER NOT NULL DEFAULT 1")
 
         # Default settings
         default_eod = os.getenv("EOD_REMINDER_TIME", "19:00")
