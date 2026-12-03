@@ -71,12 +71,16 @@ async def _record_and_send_admin(
     title: str,
     html_body: str,
     reply_markup: InlineKeyboardMarkup | None = None,
+    exclude_chat_id: int | None = None,
 ) -> None:
     delivered = 0
     bot = get_bot_instance()
     if bot is not None:
         targets = await _get_admin_chat_targets()
         for chat_id in targets:
+            if exclude_chat_id is not None and chat_id == exclude_chat_id:
+                delivered += 1
+                continue
             try:
                 await bot.send_message(
                     chat_id=chat_id,
@@ -193,6 +197,7 @@ async def notify_admin_return_resolved(
     admin_label: str,
     confirmed: bool,
     ts: str,
+    exclude_chat_id: int | None = None,
 ) -> None:
     if confirmed:
         text = (
@@ -204,7 +209,12 @@ async def notify_admin_return_resolved(
             f"<b>Статус:</b> доступно\n"
             f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
         )
-        await _record_and_send_admin("return_confirm", f"Возврат подтверждён: {key_name}", text)
+        await _record_and_send_admin(
+            "return_confirm",
+            f"Возврат подтверждён: {key_name}",
+            text,
+            exclude_chat_id=exclude_chat_id,
+        )
     else:
         text = (
             "❌ <b>ВОЗВРАТ ОТКЛОНЁН</b>\n"
@@ -214,7 +224,12 @@ async def notify_admin_return_resolved(
             f"<b>Решение:</b> {html.escape(admin_label)}\n"
             f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
         )
-        await _record_and_send_admin("return_reject", f"Возврат отклонён: {key_name}", text)
+        await _record_and_send_admin(
+            "return_reject",
+            f"Возврат отклонён: {key_name}",
+            text,
+            exclude_chat_id=exclude_chat_id,
+        )
 
 
 async def notify_admin_eod_summary(unreturned_rows: list[dict[str, Any]], ts: str) -> None:

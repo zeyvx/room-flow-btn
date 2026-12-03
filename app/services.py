@@ -236,7 +236,7 @@ async def list_active_colleagues(exclude_user_id: int) -> list[dict[str, Any]]:
                 GROUP_CONCAT(k.name, ', ') AS current_key_name
             FROM users u
             LEFT JOIN keys k ON k.current_holder_id = u.id
-            WHERE u.is_active = 1 AND u.id != ?
+            WHERE u.is_active = 1 AND u.role = 'teacher' AND u.id != ?
             GROUP BY u.id
             ORDER BY
                 COUNT(k.id) ASC,
@@ -259,6 +259,9 @@ async def pickup_key(user_id: int, key_id: int) -> dict[str, Any]:
         if not user or not user["is_active"]:
             await db.rollback()
             raise BusinessError("Учётная запись неактивна или не найдена.")
+        if user["role"] == "admin":
+            await db.rollback()
+            raise BusinessError("Администратор не берёт ключи как преподаватель.")
 
         cur_self = await db.execute(
             "SELECT id, name FROM keys WHERE current_holder_id = ? AND acquired_via = 'pickup' LIMIT 1",
@@ -342,6 +345,9 @@ async def request_transfer(from_user_id: int, key_id: int, to_user_id: int) -> d
         if not to_user or not to_user["is_active"]:
             await db.rollback()
             raise BusinessError("Получатель не найден или деактивирован.")
+        if to_user["role"] == "admin":
+            await db.rollback()
+            raise BusinessError("Для сдачи ключа администратору используйте кнопку «Сдать админу».")
         if from_user_id == to_user_id:
             await db.rollback()
             raise BusinessError("Нельзя передать ключ самому себе.")
@@ -650,6 +656,7 @@ async def resolve_return(
     confirm: bool,
     admin_user_id: int | None = None,
     admin_label: str = "Администратор (веб-панель)",
+    exclude_chat_id: int | None = None,
 ) -> dict[str, Any]:
     ts = now_iso()
     db = await get_db()
@@ -734,11 +741,16 @@ async def resolve_return(
         admin_label=admin_label,
         confirmed=confirm,
         ts=ts,
+        exclude_chat_id=exclude_chat_id,
     )
     return {"confirmed": confirm, "key_name": rr["key_name"], "holder_name": rr["holder_name"]}
 
 
-async def admin_force_return(key_id: int, admin_label: str = "Администратор (веб-панель)") -> dict[str, Any]:
+async def admin_force_return(
+    key_id: int,
+    admin_label: str = "Администратор (веб-панель)",
+    exclude_chat_id: int | None = None,
+) -> dict[str, Any]:
     ts = now_iso()
     db = await get_db()
     try:
@@ -795,6 +807,7 @@ async def admin_force_return(key_id: int, admin_label: str = "Администр
         admin_label=admin_label,
         confirmed=True,
         ts=ts,
+        exclude_chat_id=exclude_chat_id,
     )
     return {"key_name": k["name"]}
 
