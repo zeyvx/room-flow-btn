@@ -84,7 +84,8 @@ async def _run_bot_polling(token: str) -> None:
         me = await bot.get_me()
         await bot.set_my_commands(
             [
-                BotCommand(command="start", description="Главное меню ключей"),
+                BotCommand(command="menu", description="Открыть живое меню ключей"),
+                BotCommand(command="start", description="Перезапустить меню"),
                 BotCommand(command="myid", description="Показать Telegram ID и Chat ID"),
             ]
         )

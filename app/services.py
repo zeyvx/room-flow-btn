@@ -7,7 +7,7 @@ from typing import Any
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from app.db import format_short_time, generate_bind_code, get_db, now_iso
+from app.db import format_elapsed_short, format_short_time, generate_bind_code, get_db, now_iso
 from app.notifications import (
     notify_admin_eod_summary,
     notify_admin_pickup,
@@ -56,6 +56,18 @@ async def get_user_by_telegram(telegram_id: int, username: str | None = None) ->
                     return res
                 return None
         return None
+    finally:
+        await db.close()
+
+
+async def set_user_menu_msg_id(user_id: int, message_id: int | None) -> None:
+    db = await get_db()
+    try:
+        await db.execute(
+            "UPDATE users SET last_menu_msg_id = ? WHERE id = ?",
+            (message_id, user_id),
+        )
+        await db.commit()
     finally:
         await db.close()
 
@@ -171,7 +183,8 @@ async def get_teacher_active_state(user_id: int) -> dict[str, Any]:
 
         cur_in = await db.execute(
             """
-            SELECT tr.*, k.name AS key_name, u.full_name AS from_name, u.telegram_username AS from_username
+            SELECT tr.*, k.name AS key_name, k.access_level AS key_access_level,
+                   u.full_name AS from_name, u.telegram_username AS from_username
             FROM transfer_requests tr
             JOIN keys k ON k.id = tr.key_id
             JOIN users u ON u.id = tr.from_user_id
@@ -367,6 +380,7 @@ async def pickup_key(user_id: int, key_id: int) -> dict[str, Any]:
         user_name=user["full_name"],
         username=user["telegram_username"],
         ts=ts,
+        exclude_chat_ids=[user["telegram_id"]],
     )
     await realtime_manager.broadcast_event(
         "pickup",
@@ -450,20 +464,21 @@ async def request_transfer(from_user_id: int, key_id: int, to_user_id: int) -> d
         await db.close()
 
     # Notify recipient B in Telegram with inline Confirm / Decline buttons
+    lock_tag = " 🔒" if key_row["access_level"] == "restricted" else ""
     dm_text = (
-        "🤝 <b>ВХОДЯЩАЯ ПЕРЕДАЧА КЛЮЧА</b>\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"<b>Ключ:</b> <code>{html.escape(key_row['name'])}</code>\n"
-        f"<b>Передаёт:</b> {html.escape(from_user['full_name'])} (<i>передача подтверждена</i>)\n"
-        f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
-        "<i>Подтвердите получение после того, как заберёте физический ключ.</i>"
+        "🤝 <b>Коллега передаёт вам ключ</b>\n\n"
+        f"🔑 <b>Ключ:</b> <code>{html.escape(key_row['name'])}</code>{lock_tag}\n"
+        f"👤 <b>От кого:</b> {html.escape(from_user['full_name'])}\n"
+        f"🕒 <b>Отправлено:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
+        "<i>Заберите физический ключ у коллеги и нажмите «Принять ключ».</i>"
     )
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="✅ Подтвердить получение", callback_data=f"txresp:{tx_id}:accept"),
+                InlineKeyboardButton(text="✅ Принять ключ", callback_data=f"txresp:{tx_id}:accept"),
                 InlineKeyboardButton(text="❌ Отклонить", callback_data=f"txresp:{tx_id}:decline"),
-            ]
+            ],
+            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
         ]
     )
     dm_sent = await send_teacher_dm(to_user["telegram_id"], dm_text, reply_markup=markup)
@@ -565,10 +580,18 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
         await send_teacher_dm(
             tx["from_tg_id"],
             (
-                "✅ <b>ПЕРЕДАЧА ЗАВЕРШЕНА</b>\n"
-                "━━━━━━━━━━━━━━━\n"
-                f"Преподаватель <b>{html.escape(tx['to_name'])}</b> подтвердил(а) получение ключа "
-                f"<code>{html.escape(tx['key_name'])}</code>."
+                "✅ <b>Передача завершена</b>\n\n"
+                f"Коллега <b>{html.escape(tx['to_name'])}</b> подтвердил(а) получение ключа "
+                f"<code>{html.escape(tx['key_name'])}</code>.\n\n"
+                "<i>Ключ больше не числится за вами.</i>"
+            ),
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(text="🔑 Взять ключ", callback_data="kpage:take:free:1"),
+                        InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home"),
+                    ]
+                ]
             ),
         )
         await notify_admin_transfer_completed(
@@ -578,15 +601,31 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
             to_name=tx["to_name"],
             to_username=tx["to_username"],
             ts=ts,
+            exclude_chat_ids=[tx["from_tg_id"], tx["to_tg_id"]],
         )
     else:
         await send_teacher_dm(
             tx["from_tg_id"],
             (
-                "❌ <b>ПЕРЕДАЧА ОТКЛОНЕНА</b>\n"
-                "━━━━━━━━━━━━━━━\n"
-                f"Преподаватель <b>{html.escape(tx['to_name'])}</b> отклонил(а) получение ключа "
-                f"<code>{html.escape(tx['key_name'])}</code>. Ключ остаётся за вами."
+                "❌ <b>Передача отклонена</b>\n\n"
+                f"Коллега <b>{html.escape(tx['to_name'])}</b> отклонил(а) получение ключа "
+                f"<code>{html.escape(tx['key_name'])}</code>.\n\n"
+                "<i>Ключ по-прежнему закреплён за вами. Вы можете передать его другому коллеге или сдать админу.</i>"
+            ),
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="🤝 Передать другому",
+                            callback_data=f"kact:{tx['key_id']}:transfer_pick",
+                        ),
+                        InlineKeyboardButton(
+                            text="↩️ Сдать админу",
+                            callback_data=f"kact:{tx['key_id']}:return_confirm",
+                        ),
+                    ],
+                    [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+                ]
             ),
         )
 
@@ -647,7 +686,11 @@ async def cancel_transfer(tx_id: int, actor_user_id: int) -> dict[str, Any]:
 
     await send_teacher_dm(
         tx["to_tg_id"],
-        f"ℹ️ Преподаватель <b>{html.escape(tx['from_name'])}</b> отменил(а) передачу ключа <code>{html.escape(tx['key_name'])}</code>.",
+        (
+            "ℹ️ <b>Передача отменена</b>\n\n"
+            f"Преподаватель <b>{html.escape(tx['from_name'])}</b> отменил(а) передачу ключа "
+            f"<code>{html.escape(tx['key_name'])}</code>."
+        ),
     )
     await realtime_manager.broadcast_event(
         "transfer_cancel",
@@ -704,11 +747,18 @@ async def admin_cancel_transfer(tx_id: int, admin_label: str = "Админист
 
     await send_teacher_dm(
         tx["from_tg_id"],
-        f"ℹ️ Администратор отменил передачу ключа <code>{html.escape(tx['key_name'])}</code> преподавателю {html.escape(tx['to_name'])}.",
+        (
+            "ℹ️ <b>Передача отменена администратором</b>\n\n"
+            f"Запрос на передачу ключа <code>{html.escape(tx['key_name'])}</code> "
+            f"(→ {html.escape(tx['to_name'])}) снят в веб-панели."
+        ),
     )
     await send_teacher_dm(
         tx["to_tg_id"],
-        f"ℹ️ Администратор отменил входящую передачу ключа <code>{html.escape(tx['key_name'])}</code>.",
+        (
+            "ℹ️ <b>Входящая передача отменена</b>\n\n"
+            f"Администратор отменил передачу ключа <code>{html.escape(tx['key_name'])}</code>."
+        ),
     )
     await realtime_manager.broadcast_event(
         "transfer_cancel",
@@ -774,6 +824,7 @@ async def request_return(user_id: int, key_id: int) -> dict[str, Any]:
         user_name=user["full_name"],
         username=user["telegram_username"],
         ts=ts,
+        exclude_chat_ids=[user["telegram_id"]],
     )
     await realtime_manager.broadcast_event(
         "return_request",
@@ -848,24 +899,47 @@ async def resolve_return(
         await db.close()
 
     if confirm:
+        confirm_markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="🔑 Взять новый ключ", callback_data="kpage:take:free:1"),
+                    InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home"),
+                ]
+            ]
+        )
         await send_teacher_dm(
             rr["holder_tg_id"],
             (
-                "✅ <b>ВОЗВРАТ КЛЮЧА ПОДТВЕРЖДЁН</b>\n"
-                "━━━━━━━━━━━━━━━\n"
-                f"Администратор подтвердил сдачу ключа <code>{html.escape(rr['key_name'])}</code>.\n"
-                "Теперь при необходимости вы можете взять другой ключ."
+                "✅ <b>Возврат ключа подтверждён</b>\n\n"
+                f"Ключ <code>{html.escape(rr['key_name'])}</code> принят администратором и снова доступен.\n"
+                f"🕒 <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
             ),
+            reply_markup=confirm_markup,
         )
     else:
+        reject_markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="↩️ Повторить возврат",
+                        callback_data=f"kact:{rr['key_id']}:return_confirm",
+                    ),
+                    InlineKeyboardButton(
+                        text="🤝 Передать коллеге",
+                        callback_data=f"kact:{rr['key_id']}:transfer_pick",
+                    ),
+                ],
+                [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+            ]
+        )
         await send_teacher_dm(
             rr["holder_tg_id"],
             (
-                "❌ <b>ВОЗВРАТ НЕ ПОДТВЕРЖДЁН</b>\n"
-                "━━━━━━━━━━━━━━━\n"
-                f"Администратор отклонил заявку на возврат ключа <code>{html.escape(rr['key_name'])}</code>.\n"
-                "Пожалуйста, передайте физический ключ администратору/на вахту и повторите запрос."
+                "❌ <b>Возврат не подтверждён</b>\n\n"
+                f"Администратор отклонил заявку на возврат ключа <code>{html.escape(rr['key_name'])}</code>.\n\n"
+                "<i>Передайте физический ключ на вахту/администратору и отправьте заявку повторно.</i>"
             ),
+            reply_markup=reject_markup,
         )
 
     await notify_admin_return_resolved(
@@ -874,7 +948,7 @@ async def resolve_return(
         admin_label=admin_label,
         confirmed=confirm,
         ts=ts,
-        exclude_chat_id=exclude_chat_id,
+        exclude_chat_ids=[exclude_chat_id, rr["holder_tg_id"]],
     )
     await realtime_manager.broadcast_event(
         "return_confirm" if confirm else "return_reject",
@@ -936,9 +1010,22 @@ async def admin_force_return(
         await db.close()
 
     if k["holder_tg_id"]:
+        force_markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="🔑 Взять ключ", callback_data="kpage:take:free:1"),
+                    InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home"),
+                ]
+            ]
+        )
         await send_teacher_dm(
             k["holder_tg_id"],
-            f"ℹ️ Администратор отметил возврат ключа <code>{html.escape(k['name'])}</code>. Ключ снова доступен.",
+            (
+                "✅ <b>Ключ отмечен как возвращённый</b>\n\n"
+                f"Администратор закрыл выдачу ключа <code>{html.escape(k['name'])}</code>.\n"
+                "<i>Ключ снова свободен, при необходимости можно взять другой.</i>"
+            ),
+            reply_markup=force_markup,
         )
     await notify_admin_return_resolved(
         key_name=k["name"],
@@ -946,7 +1033,7 @@ async def admin_force_return(
         admin_label=admin_label,
         confirmed=True,
         ts=ts,
-        exclude_chat_id=exclude_chat_id,
+        exclude_chat_ids=[exclude_chat_id, k["holder_tg_id"]],
     )
     await realtime_manager.broadcast_event(
         "admin_force_return",
@@ -1009,21 +1096,38 @@ async def admin_issue_key(
     finally:
         await db.close()
 
+    issue_markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🤝 Передать коллеге",
+                    callback_data=f"kact:{key_id}:transfer_pick",
+                ),
+                InlineKeyboardButton(
+                    text="↩️ Сдать админу",
+                    callback_data=f"kact:{key_id}:return_confirm",
+                ),
+            ],
+            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+        ]
+    )
     dm_sent = await send_teacher_dm(
         u["telegram_id"],
         (
-            "🔑 <b>ВАМ ВЫДАН КЛЮЧ АДМИНИСТРАТОРОМ</b>\n"
-            "━━━━━━━━━━━━━━━\n"
-            f"<b>Ключ:</b> <code>{html.escape(k['name'])}</code>\n"
-            f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
-            "<i>Ключ закреплён за вами в меню /start.</i>"
+            "🔑 <b>Вам выдан ключ</b>\n\n"
+            f"• <b>Ключ:</b> <code>{html.escape(k['name'])}</code>\n"
+            f"• <b>Выдал(а):</b> {html.escape(admin_label)}\n"
+            f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
+            "<i>Управлять ключом можно прямо кнопками ниже.</i>"
         ),
+        reply_markup=issue_markup,
     )
     await notify_admin_pickup(
         key_name=k["name"],
         user_name=u["full_name"],
         username=u["telegram_username"],
         ts=ts,
+        exclude_chat_ids=[u["telegram_id"]],
     )
     await realtime_manager.broadcast_event(
         "admin_issue",
@@ -1053,14 +1157,30 @@ async def remind_key_holder(key_id: int) -> dict[str, Any]:
         if row["status"] == "available":
             raise BusinessError("Ключ сейчас свободен.")
 
+        elapsed = format_elapsed_short(row["issued_at"])
+        elapsed_note = f" · <i>на руках {elapsed}</i>" if elapsed else ""
         dm_text = (
-            "🔔 <b>НАПОМИНАНИЕ ОТ АДМИНИСТРАТОРА</b>\n"
-            "━━━━━━━━━━━━━━━\n"
+            "🔔 <b>Напоминание о ключе</b>\n\n"
             f"За вами числится ключ <code>{html.escape(row['name'])}</code> "
-            f"(с <code>{html.escape(format_short_time(row['issued_at']))}</code>).\n\n"
-            "Пожалуйста, сдайте ключ на вахту/администратору или передайте коллеге через меню /start."
+            f"(с <code>{html.escape(format_short_time(row['issued_at']))}</code>){elapsed_note}.\n\n"
+            "<i>Сдайте ключ администратору или передайте коллеге кнопками ниже.</i>"
         )
-        dm_sent = await send_teacher_dm(row["holder_tg_id"], dm_text)
+        rem_markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="🤝 Передать коллеге",
+                        callback_data=f"kact:{key_id}:transfer_pick",
+                    ),
+                    InlineKeyboardButton(
+                        text=f"↩️ Сдать {row['name']}",
+                        callback_data=f"kact:{key_id}:return_confirm",
+                    ),
+                ],
+                [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+            ]
+        )
+        dm_sent = await send_teacher_dm(row["holder_tg_id"], dm_text, reply_markup=rem_markup)
         await db.execute(
             """
             INSERT INTO audit_logs (key_id, key_name_snapshot, target_user_id, action, details, created_at)
@@ -1106,19 +1226,44 @@ async def remind_user_keys(user_id: int) -> dict[str, Any]:
             raise BusinessError("У этого преподавателя сейчас нет ключей на руках.")
 
         lines = [
-            "🔔 <b>НАПОМИНАНИЕ ОТ АДМИНИСТРАТОРА</b>",
-            "━━━━━━━━━━━━━━━",
-            "На вас числятся ключи:",
+            "🔔 <b>Напоминание о ключах</b>",
+            "",
+            "За вами сейчас закреплены:",
         ]
         for idx, item in enumerate(keys, start=1):
+            elapsed = format_elapsed_short(item["issued_at"])
+            elapsed_note = f" ({elapsed})" if elapsed else ""
             lines.append(
-                f"{idx}. <code>{html.escape(item['name'])}</code> "
-                f"(с <code>{html.escape(format_short_time(item['issued_at']))}</code>)"
+                f"{idx}. <code>{html.escape(item['name'])}</code> — с <code>{html.escape(format_short_time(item['issued_at']))}</code>{elapsed_note}"
             )
         lines.append("")
-        lines.append("Пожалуйста, сдайте ключи или передайте коллегам через меню /start.")
+        lines.append("<i>Сдайте ключ на вахту или передайте коллеге кнопками ниже.</i>")
 
-        dm_sent = await send_teacher_dm(u["telegram_id"], "\n".join(lines))
+        if len(keys) == 1 and keys[0]["status"] == "issued":
+            only_key = keys[0]
+            user_rem_markup = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="🤝 Передать коллеге",
+                            callback_data=f"kact:{only_key['id']}:transfer_pick",
+                        ),
+                        InlineKeyboardButton(
+                            text=f"↩️ Сдать {only_key['name']}",
+                            callback_data=f"kact:{only_key['id']}:return_confirm",
+                        ),
+                    ],
+                    [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+                ]
+            )
+        else:
+            user_rem_markup = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="🔑 Управлять ключами", callback_data="menu:home")]
+                ]
+            )
+
+        dm_sent = await send_teacher_dm(u["telegram_id"], "\n".join(lines), reply_markup=user_rem_markup)
         key_names = ", ".join(k["name"] for k in keys)
         await db.execute(
             """
@@ -1184,23 +1329,51 @@ async def send_eod_reminders(manual: bool = False) -> dict[str, Any]:
             by_holder.setdefault(r["holder_id"], []).append(r)
 
         sent_dms = 0
+        notified_tg_ids: set[int] = set()
         for holder_items in by_holder.values():
             tg_id = holder_items[0]["holder_tg_id"]
             lines = [
-                "⏰ <b>КОНЕЦ РАБОЧЕГО ДНЯ — НАПОМИНАНИЕ О КЛЮЧАХ</b>",
-                "━━━━━━━━━━━━━━━",
-                "На вас числятся невозвращённые ключи:",
+                "⏰ <b>Вечернее напоминание о ключах</b>",
+                "",
+                "Не забудьте сдать или передать ключи до конца дня:",
             ]
             for idx, item in enumerate(holder_items, start=1):
-                st = "ожидает подтверждения возврата" if item["status"] == "pending_return" else "на руках"
+                st = "⏳ ждёт подтверждения" if item["status"] == "pending_return" else "🔑 на руках"
+                elapsed = format_elapsed_short(item["issued_at"])
+                elapsed_note = f" ({elapsed})" if elapsed else ""
                 lines.append(
-                    f"{idx}. <code>{html.escape(item['name'])}</code> — <i>{st}</i> "
-                    f"(с <code>{html.escape(format_short_time(item['issued_at']))}</code>)"
+                    f"{idx}. <code>{html.escape(item['name'])}</code> — {st}, "
+                    f"с <code>{html.escape(format_short_time(item['issued_at']))}</code>{elapsed_note}"
                 )
             lines.append("")
-            lines.append("Передайте ключи коллегам или сдайте администратору и отметьте в меню /start.")
-            if await send_teacher_dm(tg_id, "\n".join(lines)):
+            lines.append("<i>Выберите действие прямо кнопками ниже:</i>")
+            if len(holder_items) == 1 and holder_items[0]["status"] == "issued":
+                only_k = holder_items[0]
+                eod_markup = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text="🤝 Передать коллеге",
+                                callback_data=f"kact:{only_k['id']}:transfer_pick",
+                            ),
+                            InlineKeyboardButton(
+                                text=f"↩️ Сдать {only_k['name']}",
+                                callback_data=f"kact:{only_k['id']}:return_confirm",
+                            ),
+                        ],
+                        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+                    ]
+                )
+            else:
+                eod_markup = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="🔑 Открыть мои ключи", callback_data="menu:home")]
+                    ]
+                )
+            if await send_teacher_dm(tg_id, "\n".join(lines), reply_markup=eod_markup):
                 sent_dms += 1
+                if tg_id is not None:
+                    notified_tg_ids.add(int(tg_id))
 
         prefix = "Ручная проверка" if manual else "Вечернее напоминание"
         await db.execute(
@@ -1214,7 +1387,7 @@ async def send_eod_reminders(manual: bool = False) -> dict[str, Any]:
     finally:
         await db.close()
 
-    await notify_admin_eod_summary(rows, ts)
+    await notify_admin_eod_summary(rows, ts, exclude_chat_ids=notified_tg_ids)
     await realtime_manager.broadcast_event(
         "reminder",
         "Массовое напоминание о возврате",

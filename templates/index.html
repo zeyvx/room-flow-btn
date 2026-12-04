@@ -7,7 +7,7 @@
   <meta name="description" content="Система управления ключами и учёта выдачи RoomFlow на Python, Aiogram 3, FastAPI и SQLite." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Onest:wght@400;500;600;700&family=Rubik:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -128,9 +128,18 @@
 
           <div id="pending-returns-section" class="section-block section-priority hidden">
             <div class="section-header">
-              <div>
-                <h2 class="section-title">Заявки на возврат из Telegram-бота</h2>
-                <p class="section-desc">После подтверждения ключ возвращается в базу, а преподаватель получает уведомление в боте.</p>
+              <div class="section-title-group">
+                <span class="section-icon-badge tone-blue" data-icon="inbox"></span>
+                <div>
+                  <h2 class="section-title">Заявки на возврат из Telegram-бота</h2>
+                  <p class="section-desc">После подтверждения ключ возвращается в базу, а преподаватель получает уведомление в боте.</p>
+                </div>
+              </div>
+              <div class="toolbar-controls">
+                <button type="button" id="confirm-all-returns-btn" class="btn btn-primary btn-sm hidden">
+                  <span class="btn-icon" data-icon="check-check"></span>
+                  <span>Принять все</span>
+                </button>
               </div>
             </div>
             <div class="table-wrap">
@@ -150,9 +159,12 @@
 
           <div id="pending-transfers-section" class="section-block hidden">
             <div class="section-header">
-              <div>
-                <h2 class="section-title">Активные передачи между преподавателями</h2>
-                <p class="section-desc">Передача подтверждена отправителем и ожидает нажатия «Подтвердить получение» у получателя в Telegram.</p>
+              <div class="section-title-group">
+                <span class="section-icon-badge tone-amber" data-icon="arrow-left-right"></span>
+                <div>
+                  <h2 class="section-title">Активные передачи между преподавателями</h2>
+                  <p class="section-desc">Передача подтверждена отправителем и ожидает нажатия «Подтвердить получение» у получателя в Telegram.</p>
+                </div>
               </div>
             </div>
             <div class="table-wrap">
@@ -174,15 +186,24 @@
           <div class="workspace-grid">
             <div class="section-block workspace-main">
               <div class="section-header">
-                <div>
-                  <h2 class="section-title">Ключи и кабинеты</h2>
-                  <p class="section-desc">Нажмите на любой ключ для просмотра подробностей и быстрых действий.</p>
+                <div class="section-title-group">
+                  <span class="section-icon-badge tone-primary" data-icon="door-open"></span>
+                  <div>
+                    <h2 class="section-title">Ключи и кабинеты</h2>
+                    <p class="section-desc">Нажмите на любую карточку для быстрого управления, выдачи или просмотра истории.</p>
+                  </div>
                 </div>
                 <div class="toolbar-controls">
                   <div class="search-wrap">
                     <span class="search-icon" data-icon="search"></span>
                     <input id="keys-search" type="search" class="input input-sm input-search" placeholder="Поиск (/)..." />
                   </div>
+                  <select id="keys-sort" class="input input-sm input-select-compact" aria-label="Сортировка ключей">
+                    <option value="default">По умолчанию</option>
+                    <option value="name">По названию (А–Я)</option>
+                    <option value="busy_first">Сначала занятые</option>
+                    <option value="free_first">Сначала свободные</option>
+                  </select>
                   <div class="segmented" role="tablist" aria-label="Режим отображения">
                     <button type="button" class="seg-btn active" data-key-view="grid" title="Карточки аудиторий">Карточки</button>
                     <button type="button" class="seg-btn" data-key-view="table" title="Компактная таблица">Таблица</button>
@@ -194,6 +215,19 @@
                     <button type="button" class="seg-btn" data-key-filter="pending_return">Возврат</button>
                   </div>
                 </div>
+              </div>
+
+              <div id="keys-occupancy-wrap" class="occupancy-wrap hidden">
+                <div class="occupancy-header">
+                  <span class="occupancy-title">Занятость ключницы в реальном времени</span>
+                  <span id="keys-occupancy-summary" class="occupancy-summary mono"></span>
+                </div>
+                <div class="occupancy-bar" id="keys-occupancy-bar">
+                  <div class="occ-seg occ-avail" id="occ-avail"></div>
+                  <div class="occ-seg occ-issued" id="occ-issued"></div>
+                  <div class="occ-seg occ-pending" id="occ-pending"></div>
+                </div>
+                <div class="occupancy-legend" id="keys-occupancy-legend"></div>
               </div>
 
               <div id="keys-grid" class="keys-board-grid"></div>
@@ -213,23 +247,28 @@
                 </table>
               </div>
 
-              <div id="keys-empty" class="empty-state hidden">
+              <div id="keys-empty" class="empty-state empty-rich hidden">
+                <span class="empty-badge" data-icon="key"></span>
                 <p>Ключи по выбранному фильтру не найдены.</p>
+                <button type="button" id="keys-reset-btn" class="btn btn-secondary btn-sm">Сбросить фильтры</button>
               </div>
             </div>
 
             <aside class="section-block workspace-feed">
               <div class="section-header">
-                <div>
-                  <h2 class="section-title">Живая лента событий</h2>
-                  <p class="section-desc">Действия из бота и веб-панели.</p>
+                <div class="section-title-group">
+                  <span class="section-icon-badge tone-green" data-icon="activity"></span>
+                  <div>
+                    <h2 class="section-title">Живая лента событий</h2>
+                    <p class="section-desc">Действия из бота и веб-панели.</p>
+                  </div>
                 </div>
                 <button type="button" id="feed-to-audit-btn" class="btn btn-ghost btn-sm">
                   <span>Вся история</span>
                   <span class="btn-icon" data-icon="arrow-right"></span>
                 </button>
               </div>
-              <div id="live-activity-list" class="activity-list"></div>
+              <div id="live-activity-list" class="activity-list timeline-list"></div>
             </aside>
           </div>
         </section>
@@ -239,11 +278,14 @@
           <div class="kpi-strip kpi-strip-3" id="users-kpi-strip"></div>
           <div class="section-block">
             <div class="section-header">
-              <div>
-                <h2 class="section-title">Сотрудники и права доступа</h2>
-                <p class="section-desc">
-                  Добавляйте и удаляйте преподавателей, выдавайте допуск к спецключам и отправляйте ссылки для привязки в Telegram.
-                </p>
+              <div class="section-title-group">
+                <span class="section-icon-badge tone-primary" data-icon="users"></span>
+                <div>
+                  <h2 class="section-title">Сотрудники и права доступа</h2>
+                  <p class="section-desc">
+                    Добавляйте и удаляйте преподавателей, выдавайте допуск к спецключам и отправляйте ссылки для привязки в Telegram.
+                  </p>
+                </div>
               </div>
               <div class="toolbar-controls">
                 <div class="search-wrap">
@@ -277,8 +319,10 @@
                 <tbody id="users-tbody"></tbody>
               </table>
             </div>
-            <div id="users-empty" class="empty-state hidden">
+            <div id="users-empty" class="empty-state empty-rich hidden">
+              <span class="empty-badge" data-icon="users"></span>
               <p>Сотрудники по выбранному фильтру не найдены.</p>
+              <button type="button" id="users-reset-btn" class="btn btn-secondary btn-sm">Показать всех сотрудников</button>
             </div>
           </div>
         </section>
@@ -287,9 +331,12 @@
         <section id="tab-audit" class="tab-panel hidden">
           <div class="section-block">
             <div class="section-header">
-              <div>
-                <h2 class="section-title">История операций и отчётность</h2>
-                <p class="section-desc">Полная фиксация выдач, передач, возвратов, кадровых изменений и уведомлений.</p>
+              <div class="section-title-group">
+                <span class="section-icon-badge tone-amber" data-icon="history"></span>
+                <div>
+                  <h2 class="section-title">История операций и отчётность</h2>
+                  <p class="section-desc">Полная фиксация выдач, передач, возвратов, кадровых изменений и уведомлений.</p>
+                </div>
               </div>
               <div class="toolbar-controls">
                 <div class="search-wrap">
@@ -336,54 +383,139 @@
           </div>
         </section>
 
-        <!-- Tab 4: Notifications & Bot -->
+        <!-- Tab 4: Bot & Schedule Control Center -->
         <section id="tab-notifications" class="tab-panel hidden">
-          <div class="two-col-grid">
-            <div class="section-block">
-              <div class="section-header">
-                <div>
-                  <h2 class="section-title">Взаимодействие с Telegram-ботом</h2>
-                  <p class="section-desc">
-                    Токен бота <code>TELEGRAM_BOT_TOKEN</code> задаётся в переменных окружения сервера.
-                  </p>
+          <div class="kpi-strip" id="bot-kpi-strip"></div>
+
+          <div class="bot-workspace-grid">
+            <div class="bot-control-col">
+              <div class="section-block bot-hero-card">
+                <div class="bot-hero-head">
+                  <div class="bot-hero-identity">
+                    <div id="bot-beacon" class="bot-beacon">
+                      <span class="btn-icon" data-icon="bot"></span>
+                    </div>
+                    <div>
+                      <div class="bot-hero-title-row">
+                        <h2 id="bot-hero-title" class="section-title">Telegram-бот</h2>
+                        <span id="bot-hero-badge" class="status-tag">Проверка...</span>
+                      </div>
+                      <p id="bot-hero-sub" class="section-desc">Aiogram 3 · синхронизация в реальном времени</p>
+                    </div>
+                  </div>
+                  <div class="bot-hero-actions">
+                    <button type="button" id="bot-copy-link-btn" class="btn btn-secondary btn-sm hidden">
+                      <span class="btn-icon" data-icon="copy"></span>
+                      <span>Ссылка</span>
+                    </button>
+                    <button type="button" id="test-admin-chat-btn" class="btn btn-primary btn-sm">
+                      <span class="btn-icon" data-icon="send"></span>
+                      <span>Проверить связь</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="bot-coverage-box">
+                  <div class="occupancy-header">
+                    <span class="occupancy-title">Подключение преподавателей к боту</span>
+                    <span id="bot-coverage-text" class="occupancy-summary mono">0 / 0</span>
+                  </div>
+                  <div class="progress-track">
+                    <div id="bot-coverage-fill" class="progress-fill"></div>
+                  </div>
+                </div>
+
+                <div class="bot-recipients-wrap">
+                  <div class="drawer-section-title">Получатели админ-сводок в Telegram</div>
+                  <div id="bot-recipients-list" class="chips-wrap"></div>
                 </div>
               </div>
-              <div id="bot-status-box" class="info-list"></div>
-              <form id="settings-form" class="stack-form">
-                <div class="form-row">
-                  <label for="setting-admin-chat" class="field-label">ID админ-чата / группы для уведомлений</label>
-                  <input id="setting-admin-chat" type="text" class="input" placeholder="Например: -1001234567890 или 123456789" />
-                  <span class="field-hint">Узнать ID чата можно командой <code>/myid</code> в Telegram-боте. Несколько ID указывайте через запятую.</span>
+
+              <div class="section-block">
+                <div class="section-header">
+                  <div class="section-title-group">
+                    <span class="section-icon-badge tone-primary" data-icon="calendar-clock"></span>
+                    <div>
+                      <h2 class="section-title">Расписание и каналы уведомлений</h2>
+                      <p class="section-desc">Настройте время ежедневной проверки и ID чата администраторов.</p>
+                    </div>
+                  </div>
                 </div>
-                <div class="form-row">
-                  <label for="setting-eod-time" class="field-label">Время ежедневного напоминания о невозвращённых ключах</label>
-                  <input id="setting-eod-time" type="time" class="input" value="19:00" />
-                </div>
-                <div class="form-actions">
-                  <button type="button" id="test-admin-chat-btn" class="btn btn-secondary">
-                    <span class="btn-icon" data-icon="send"></span>
-                    <span>Проверить админ-чат</span>
-                  </button>
-                  <button type="button" id="trigger-eod-btn" class="btn btn-secondary">
-                    <span class="btn-icon" data-icon="bell"></span>
-                    <span>Напомнить всем</span>
-                  </button>
-                  <button type="submit" class="btn btn-primary">
-                    <span class="btn-icon" data-icon="check"></span>
-                    <span>Сохранить</span>
-                  </button>
-                </div>
-              </form>
+
+                <form id="settings-form" class="stack-form">
+                  <div class="form-row">
+                    <label for="setting-admin-chat" class="field-label">ID админ-чата или группы</label>
+                    <div class="input-with-action">
+                      <input id="setting-admin-chat" type="text" class="input" placeholder="Например: -1001234567890 или 123456789" />
+                      <button type="button" id="copy-myid-btn" class="btn btn-secondary btn-sm" title="Скопировать команду /myid">
+                        <span class="btn-icon" data-icon="copy"></span>
+                        <span>/myid</span>
+                      </button>
+                    </div>
+                    <div id="admin-chat-chips" class="chips-wrap"></div>
+                    <span class="field-hint">Отправьте <code>/myid</code> боту в нужной группе или личке, чтобы узнать ID. Несколько ID разделяйте запятой.</span>
+                  </div>
+
+                  <div class="form-row">
+                    <label for="setting-eod-time" class="field-label">Время ежедневного напоминания о невозвращённых ключах</label>
+                    <div class="schedule-row">
+                      <input id="setting-eod-time" type="time" class="input input-time" value="19:00" />
+                      <div class="preset-group" aria-label="Быстрый выбор времени">
+                        <button type="button" class="preset-btn" data-eod-preset="17:00">17:00</button>
+                        <button type="button" class="preset-btn" data-eod-preset="18:00">18:00</button>
+                        <button type="button" class="preset-btn" data-eod-preset="19:00">19:00</button>
+                        <button type="button" class="preset-btn" data-eod-preset="20:00">20:00</button>
+                        <button type="button" class="preset-btn" data-eod-preset="21:00">21:00</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="schedule-preview-box" class="schedule-preview"></div>
+
+                  <div class="form-actions">
+                    <button type="button" id="trigger-eod-btn" class="btn btn-secondary">
+                      <span class="btn-icon" data-icon="bell"></span>
+                      <span id="trigger-eod-label">Напомнить всем сейчас</span>
+                    </button>
+                    <button type="submit" class="btn btn-primary">
+                      <span class="btn-icon" data-icon="check"></span>
+                      <span>Сохранить расписание</span>
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
 
-            <div class="section-block">
+            <div class="section-block notifications-center-col">
               <div class="section-header">
-                <div>
-                  <h2 class="section-title">Лента уведомлений в админ-чат</h2>
-                  <p class="section-desc">Сообщения, автоматически отправляемые ботом при действиях преподавателей.</p>
+                <div class="section-title-group">
+                  <span class="section-icon-badge tone-blue" data-icon="bell"></span>
+                  <div>
+                    <h2 class="section-title">Центр уведомлений</h2>
+                    <p class="section-desc">Понятная хронология событий с деталями и статусом доставки.</p>
+                  </div>
+                </div>
+                <div class="toolbar-controls">
+                  <div class="segmented" role="tablist" aria-label="Фильтр доставки">
+                    <button type="button" class="seg-btn active" data-notif-delivery="all">Все</button>
+                    <button type="button" class="seg-btn" data-notif-delivery="tg">В Telegram</button>
+                    <button type="button" class="seg-btn" data-notif-delivery="local">В журнале</button>
+                  </div>
+                  <select id="notif-type-filter" class="input input-sm">
+                    <option value="">Все типы</option>
+                    <option value="pickup">Выдача ключей</option>
+                    <option value="return">Возвраты</option>
+                    <option value="transfer">Передачи</option>
+                    <option value="reminder">Напоминания и тесты</option>
+                  </select>
                 </div>
               </div>
               <div id="notifications-feed" class="notifications-feed"></div>
+              <div id="notifications-empty" class="empty-state empty-rich hidden">
+                <span class="empty-badge" data-icon="bell"></span>
+                <p>По выбранным фильтрам уведомлений нет.</p>
+                <button type="button" id="notif-reset-btn" class="btn btn-secondary btn-sm">Показать все уведомления</button>
+              </div>
             </div>
           </div>
         </section>

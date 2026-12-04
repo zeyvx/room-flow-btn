@@ -152,6 +152,47 @@
       { tag: "line", attrs: { x1: "10", x2: "14", y1: "8", y2: "8" } },
       { tag: "line", attrs: { x1: "18", x2: "22", y1: "16", y2: "16" } },
     ],
+    repeat: [
+      { tag: "path", attrs: { d: "m17 2 4 4-4 4" } },
+      { tag: "path", attrs: { d: "M3 11v-1a4 4 0 0 1 4-4h14" } },
+      { tag: "path", attrs: { d: "m7 22-4-4 4-4" } },
+      { tag: "path", attrs: { d: "M21 13v1a4 4 0 0 1-4 4H3" } },
+    ],
+    "chevron-down": [{ tag: "path", attrs: { d: "m6 9 6 6 6-6" } }],
+    "chevron-up": [{ tag: "path", attrs: { d: "m18 15-6-6-6 6" } }],
+    "door-open": [
+      { tag: "path", attrs: { d: "M6 20V5a2 2 0 0 1 2-2h7v17H6Z" }, duotone: true },
+      { tag: "path", attrs: { d: "M13 4h3a2 2 0 0 1 2 2v14" } },
+      { tag: "path", attrs: { d: "M2 20h3" } },
+      { tag: "path", attrs: { d: "M13 20h9" } },
+      { tag: "path", attrs: { d: "M10 12v.01" } },
+      { tag: "path", attrs: { d: "M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z" } },
+    ],
+    inbox: [
+      { tag: "path", attrs: { d: "M5 5h14l2 7v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7l2-7Z" }, duotone: true },
+      { tag: "polyline", attrs: { points: "22 12 16 12 14 15 10 15 8 12 2 12" } },
+      { tag: "path", attrs: { d: "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" } },
+    ],
+    "arrow-left-right": [
+      { tag: "path", attrs: { d: "M8 3 4 7l4 4" } },
+      { tag: "path", attrs: { d: "M4 7h16" } },
+      { tag: "path", attrs: { d: "m16 21 4-4-4-4" } },
+      { tag: "path", attrs: { d: "M20 17H4" } },
+    ],
+    activity: [{ tag: "path", attrs: { d: "M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" } }],
+    "calendar-clock": [
+      { tag: "rect", attrs: { width: "18", height: "14", x: "3", y: "6", rx: "2" }, duotone: true },
+      { tag: "path", attrs: { d: "M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" } },
+      { tag: "path", attrs: { d: "M16 2v4" } },
+      { tag: "path", attrs: { d: "M8 2v4" } },
+      { tag: "path", attrs: { d: "M3 10h5" } },
+      { tag: "path", attrs: { d: "M17.5 17.5 16 16.3V14" } },
+      { tag: "circle", attrs: { cx: "16", cy: "16", r: "6" } },
+    ],
+    "check-check": [
+      { tag: "path", attrs: { d: "M18 6 7 17l-5-5" } },
+      { tag: "path", attrs: { d: "m22 10-7.5 7.5L13 16" } },
+    ],
   };
 
   function svgIcon(name, size = 16) {
@@ -162,7 +203,7 @@
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("fill", "none");
     svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.85");
+    svg.setAttribute("stroke-width", "1.9");
     svg.setAttribute("stroke-linecap", "round");
     svg.setAttribute("stroke-linejoin", "round");
     svg.setAttribute("aria-hidden", "true");
@@ -172,6 +213,11 @@
       const node = document.createElementNS(svgNS, s.tag);
       for (const [k, v] of Object.entries(s.attrs)) {
         node.setAttribute(k, v);
+      }
+      if (s.duotone) {
+        node.setAttribute("fill", "currentColor");
+        node.setAttribute("fill-opacity", "0.14");
+        node.setAttribute("stroke", "none");
       }
       svg.appendChild(node);
     }
@@ -195,6 +241,7 @@
     if (iconName) {
       const sp = document.createElement("span");
       sp.className = "btn-icon";
+      sp.dataset.icon = iconName;
       sp.appendChild(svgIcon(iconName, className.includes("btn-xs") ? 13 : 14));
       btn.appendChild(sp);
     }
@@ -243,16 +290,25 @@
     setTimeout(cleanup, 520);
   });
 
+  let savedKeyView = "grid";
+  try {
+    const v = localStorage.getItem("rf_key_view");
+    if (v === "grid" || v === "table") savedKeyView = v;
+  } catch (_err) {}
+
   const state = {
     token: null,
     activeTab: "keys",
-    keyView: "grid",
+    keyView: savedKeyView,
     keyFilter: "all",
+    keySort: "default",
     keySearch: "",
     userFilter: "all",
     userSearch: "",
     auditAction: "",
     auditSearch: "",
+    notifDelivery: "all",
+    notifType: "",
     dashboard: null,
     ws: null,
     wsPingTimer: null,
@@ -299,33 +355,58 @@
     toastProgress: document.getElementById("toast-progress"),
     kpiStrip: document.getElementById("keys-kpi-strip"),
     pendingReturnsSection: document.getElementById("pending-returns-section"),
+    confirmAllReturnsBtn: document.getElementById("confirm-all-returns-btn"),
     pendingReturnsTbody: document.getElementById("pending-returns-tbody"),
     pendingTransfersSection: document.getElementById("pending-transfers-section"),
     pendingTransfersTbody: document.getElementById("pending-transfers-tbody"),
+    keysOccupancyWrap: document.getElementById("keys-occupancy-wrap"),
+    keysOccupancySummary: document.getElementById("keys-occupancy-summary"),
+    occAvail: document.getElementById("occ-avail"),
+    occIssued: document.getElementById("occ-issued"),
+    occPending: document.getElementById("occ-pending"),
+    keysOccupancyLegend: document.getElementById("keys-occupancy-legend"),
     keysGrid: document.getElementById("keys-grid"),
     keysTableWrap: document.getElementById("keys-table-wrap"),
     keysTbody: document.getElementById("keys-tbody"),
     keysEmpty: document.getElementById("keys-empty"),
+    keysResetBtn: document.getElementById("keys-reset-btn"),
     keysSearch: document.getElementById("keys-search"),
+    keysSort: document.getElementById("keys-sort"),
     liveActivityList: document.getElementById("live-activity-list"),
     feedToAuditBtn: document.getElementById("feed-to-audit-btn"),
     usersKpiStrip: document.getElementById("users-kpi-strip"),
     usersTbody: document.getElementById("users-tbody"),
     usersSearch: document.getElementById("users-search"),
     usersEmpty: document.getElementById("users-empty"),
+    usersResetBtn: document.getElementById("users-reset-btn"),
     addUserInlineBtn: document.getElementById("add-user-inline-btn"),
     auditTbody: document.getElementById("audit-tbody"),
     auditEmpty: document.getElementById("audit-empty"),
     auditSearch: document.getElementById("audit-search"),
     auditActionFilter: document.getElementById("audit-action-filter"),
     downloadCsvBtn: document.getElementById("download-csv-btn"),
-    botStatusBox: document.getElementById("bot-status-box"),
+    botKpiStrip: document.getElementById("bot-kpi-strip"),
+    botBeacon: document.getElementById("bot-beacon"),
+    botHeroTitle: document.getElementById("bot-hero-title"),
+    botHeroBadge: document.getElementById("bot-hero-badge"),
+    botHeroSub: document.getElementById("bot-hero-sub"),
+    botCopyLinkBtn: document.getElementById("bot-copy-link-btn"),
+    botCoverageText: document.getElementById("bot-coverage-text"),
+    botCoverageFill: document.getElementById("bot-coverage-fill"),
+    botRecipientsList: document.getElementById("bot-recipients-list"),
     settingsForm: document.getElementById("settings-form"),
     settingAdminChat: document.getElementById("setting-admin-chat"),
+    copyMyidBtn: document.getElementById("copy-myid-btn"),
+    adminChatChips: document.getElementById("admin-chat-chips"),
     settingEodTime: document.getElementById("setting-eod-time"),
+    schedulePreviewBox: document.getElementById("schedule-preview-box"),
     testAdminChatBtn: document.getElementById("test-admin-chat-btn"),
     triggerEodBtn: document.getElementById("trigger-eod-btn"),
+    triggerEodLabel: document.getElementById("trigger-eod-label"),
+    notifTypeFilter: document.getElementById("notif-type-filter"),
     notificationsFeed: document.getElementById("notifications-feed"),
+    notificationsEmpty: document.getElementById("notifications-empty"),
+    notifResetBtn: document.getElementById("notif-reset-btn"),
     drawerBackdrop: document.getElementById("drawer-backdrop"),
     keyDrawer: document.getElementById("key-drawer"),
     drawerTitle: document.getElementById("drawer-title"),
@@ -401,6 +482,16 @@
       return (parts[0][0] + parts[1][0]).toUpperCase();
     }
     return fullName.slice(0, 2).toUpperCase();
+  }
+
+  function makeAvatar(fullName) {
+    let hash = 0;
+    const str = fullName || "";
+    for (let i = 0; i < str.length; i++) {
+      hash = (hash * 31 + str.charCodeAt(i)) | 0;
+    }
+    const tone = Math.abs(hash) % 6;
+    return el("span", `avatar-initials avatar-tone-${tone}`, initials(fullName));
   }
 
   function formatTs(ts) {
@@ -555,14 +646,23 @@
   function enterApp() {
     els.authScreen.classList.add("hidden");
     els.appShell.classList.remove("hidden");
+    document.querySelectorAll("[data-key-view]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.keyView === state.keyView);
+    });
+    try {
+      const savedTab = localStorage.getItem("rf_tab");
+      if (savedTab && ["keys", "users", "audit", "notifications"].includes(savedTab)) {
+        switchTab(savedTab);
+      }
+    } catch (_err) {}
     loadDashboard();
     connectWebSocket();
   }
 
   function logout() {
     state.token = null;
-    closeDrawer();
-    closeModal();
+    closeDrawer(true);
+    closeModal(true);
     closeWebSocket();
     els.appShell.classList.add("hidden");
     els.authScreen.classList.remove("hidden");
@@ -611,30 +711,72 @@
     }
   }
 
-  const ACTION_LABELS = {
-    pickup: "Взятие в боте",
-    admin_issue: "Выдача из панели",
-    transfer_request: "Запрос передачи",
-    transfer_accept: "Передача завершена",
-    transfer_decline: "Передача отклонена",
-    transfer_cancel: "Передача отменена",
-    return_request: "Запрос возврата",
-    return_confirm: "Возврат подтверждён",
-    return_reject: "Возврат отклонён",
-    admin_force_return: "Закрыто админом",
-    reminder: "Напоминание",
-    user_deleted: "Удаление сотрудника",
+  const ACTION_META = {
+    pickup: { label: "Взятие в боте", icon: "key", tone: "amber" },
+    admin_issue: { label: "Выдача из панели", icon: "send", tone: "amber" },
+    transfer_request: { label: "Запрос передачи", icon: "arrow-left-right", tone: "blue" },
+    transfer_accept: { label: "Передача завершена", icon: "check-circle", tone: "blue" },
+    transfer_decline: { label: "Передача отклонена", icon: "x", tone: "red" },
+    transfer_cancel: { label: "Передача отменена", icon: "x", tone: "neutral" },
+    return_request: { label: "Запрос возврата", icon: "inbox", tone: "blue" },
+    return_confirm: { label: "Возврат подтверждён", icon: "check-circle", tone: "green" },
+    return_reject: { label: "Возврат отклонён", icon: "alert-circle", tone: "red" },
+    admin_force_return: { label: "Закрыто админом", icon: "rotate-ccw", tone: "green" },
+    reminder: { label: "Напоминание", icon: "bell", tone: "amber" },
+    user_deleted: { label: "Удаление сотрудника", icon: "trash", tone: "red" },
   };
 
-  function buildKpiCard(kpiKey, label, val, sub, icon, isActive, onClick) {
+  function actionLabel(action) {
+    return (ACTION_META[action] && ACTION_META[action].label) || action;
+  }
+
+  function formatElapsedTime(ts) {
+    if (!ts) return "";
+    const parsed = new Date(ts.replace(" ", "T"));
+    if (Number.isNaN(parsed.getTime())) return formatShortTime(ts);
+    const diffMin = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 60000));
+    if (diffMin < 2) return "только что";
+    if (diffMin < 60) return `${diffMin} мин`;
+    const hrs = Math.floor(diffMin / 60);
+    const mins = diffMin % 60;
+    if (hrs < 24) return mins > 0 ? `${hrs} ч ${mins} мин` : `${hrs} ч`;
+    const days = Math.floor(hrs / 24);
+    const remHrs = hrs % 24;
+    return remHrs > 0 ? `${days} д ${remHrs} ч` : `${days} д`;
+  }
+
+  function openKeyDrawerByName(keyName) {
+    if (!state.dashboard || !keyName) return;
+    const found = state.dashboard.keys.find((k) => k.name === keyName);
+    if (found) openKeyDrawer(found.id);
+  }
+
+  function makeRoomChip(keyName, keyId) {
+    const chip = el("button", "room-chip", keyName);
+    chip.type = "button";
+    chip.title = "Открыть карточку ключа";
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (keyId) openKeyDrawer(keyId);
+      else openKeyDrawerByName(keyName);
+    });
+    return chip;
+  }
+
+  function buildKpiCard(kpiKey, label, val, sub, icon, isActive, onClick, opts = {}) {
+    const tone = opts.tone || "primary";
+    const pct = typeof opts.pct === "number" ? Math.max(0, Math.min(100, opts.pct)) : null;
+    const idx = opts.idx || 0;
+
     const card = el("button", "kpi-card");
     card.type = "button";
+    card.style.animationDelay = Math.min(idx * 35, 140) + "ms";
     if (isActive) card.classList.add("kpi-active");
     card.addEventListener("click", onClick);
 
     const top = el("div", "kpi-top");
     top.appendChild(el("span", "kpi-label", label));
-    const ic = el("span", "kpi-icon");
+    const ic = el("span", `kpi-icon-badge tone-${tone}`);
     ic.appendChild(svgIcon(icon, 16));
     top.appendChild(ic);
     card.appendChild(top);
@@ -645,9 +787,18 @@
       valEl.classList.add("kpi-pop");
     }
     state.prevKpis[kpiKey] = val;
-
     card.appendChild(valEl);
-    card.appendChild(el("div", "kpi-sub", sub));
+
+    const foot = el("div", "kpi-foot");
+    foot.appendChild(el("div", "kpi-sub", sub));
+    if (pct !== null) {
+      const track = el("div", "kpi-bar-track");
+      const fill = el("div", `kpi-bar-fill tone-${tone}`);
+      fill.style.width = pct + "%";
+      track.appendChild(fill);
+      foot.appendChild(track);
+    }
+    card.appendChild(foot);
     return card;
   }
 
@@ -681,13 +832,14 @@
     const pend = keys.filter((k) => k.status === "pending_return").length;
 
     clearNode(els.kpiStrip);
+    const pctOf = (n) => (total > 0 ? Math.round((n / total) * 100) : 0);
     const metrics = [
-      { filter: "all", label: "Всего ключей", val: total, sub: "Показать все", icon: "key" },
-      { filter: "available", label: "Свободны", val: avail, sub: "Готовы к выдаче", icon: "check-circle" },
-      { filter: "issued", label: "На руках", val: issued, sub: "У преподавателей", icon: "users" },
-      { filter: "pending_return", label: "На возврате", val: pend, sub: "Ждут подтверждения", icon: "clock" },
+      { filter: "all", label: "Всего ключей", val: total, sub: "Полный фонд аудиторий", icon: "door-open", tone: "primary", pct: total > 0 ? 100 : 0 },
+      { filter: "available", label: "Свободны", val: avail, sub: `${pctOf(avail)}% готовы к выдаче`, icon: "check-circle", tone: "green", pct: pctOf(avail) },
+      { filter: "issued", label: "На руках", val: issued, sub: `${pctOf(issued)}% у преподавателей`, icon: "key", tone: "amber", pct: pctOf(issued) },
+      { filter: "pending_return", label: "На возврате", val: pend, sub: pend > 0 ? "Ждут подтверждения" : "Очередь пуста", icon: "inbox", tone: "blue", pct: pctOf(pend) },
     ];
-    for (const m of metrics) {
+    metrics.forEach((m, idx) => {
       els.kpiStrip.appendChild(
         buildKpiCard(
           "keys_" + m.filter,
@@ -696,27 +848,58 @@
           m.sub,
           m.icon,
           state.keyFilter === m.filter,
-          () => setKeyFilter(m.filter)
+          () => setKeyFilter(m.filter),
+          { tone: m.tone, pct: m.pct, idx }
         )
       );
+    });
+
+    // Occupancy stacked progress bar + clickable legend
+    if (total > 0) {
+      els.keysOccupancyWrap.classList.remove("hidden");
+      els.occAvail.style.width = ((avail / total) * 100).toFixed(1) + "%";
+      els.occIssued.style.width = ((issued / total) * 100).toFixed(1) + "%";
+      els.occPending.style.width = ((pend / total) * 100).toFixed(1) + "%";
+      const pctBusy = Math.round(((issued + pend) / total) * 100);
+      els.keysOccupancySummary.textContent = `Свободно ${avail} · Занято ${issued + pend} (${pctBusy}%)`;
+
+      clearNode(els.keysOccupancyLegend);
+      const legendItems = [
+        { flt: "available", label: `Свободны (${avail})`, color: "#16a34a" },
+        { flt: "issued", label: `На руках (${issued})`, color: "#d97706" },
+        { flt: "pending_return", label: `На возврате (${pend})`, color: "#2563eb" },
+      ];
+      for (const item of legendItems) {
+        const lBtn = el("button", "occ-legend-btn");
+        lBtn.type = "button";
+        if (state.keyFilter === item.flt) lBtn.classList.add("active");
+        const sw = el("span", "occ-legend-swatch");
+        sw.style.background = item.color;
+        lBtn.appendChild(sw);
+        lBtn.appendChild(document.createTextNode(item.label));
+        lBtn.addEventListener("click", () => {
+          setKeyFilter(state.keyFilter === item.flt ? "all" : item.flt);
+        });
+        els.keysOccupancyLegend.appendChild(lBtn);
+      }
+    } else {
+      els.keysOccupancyWrap.classList.add("hidden");
     }
 
     // Pending returns
     clearNode(els.pendingReturnsTbody);
     if (pending_returns.length > 0) {
       els.pendingReturnsSection.classList.remove("hidden");
+      els.confirmAllReturnsBtn.classList.toggle("hidden", pending_returns.length < 2);
       for (const rr of pending_returns) {
         const tr = el("tr");
         const tdKey = el("td");
-        const keyLink = el("button", "key-name-link", rr.key_name);
-        keyLink.type = "button";
-        keyLink.addEventListener("click", () => openKeyDrawer(rr.key_id));
-        tdKey.appendChild(keyLink);
+        tdKey.appendChild(makeRoomChip(rr.key_name, rr.key_id));
         tr.appendChild(tdKey);
 
         const tdUser = el("td");
         const pWrap = el("div", "person-cell");
-        pWrap.appendChild(el("span", "avatar-initials", initials(rr.holder_name)));
+        pWrap.appendChild(makeAvatar(rr.holder_name));
         const pInfo = el("div");
         pInfo.appendChild(el("div", "cell-primary", rr.holder_name));
         if (rr.holder_username) {
@@ -726,7 +909,7 @@
         tdUser.appendChild(pWrap);
         tr.appendChild(tdUser);
 
-        tr.appendChild(el("td", "mono", formatTs(rr.created_at)));
+        tr.appendChild(el("td", "mono", `${formatTs(rr.created_at)} (${formatElapsedTime(rr.created_at)})`));
 
         const tdAct = el("td", "col-right");
         const wrap = el("div", "row-actions");
@@ -744,6 +927,7 @@
       }
     } else {
       els.pendingReturnsSection.classList.add("hidden");
+      els.confirmAllReturnsBtn.classList.add("hidden");
     }
 
     // Active transfers
@@ -753,10 +937,7 @@
       for (const tx of pending_transfers) {
         const tr = el("tr");
         const tdKey = el("td");
-        const keyLink = el("button", "key-name-link", tx.key_name);
-        keyLink.type = "button";
-        keyLink.addEventListener("click", () => openKeyDrawer(tx.key_id));
-        tdKey.appendChild(keyLink);
+        tdKey.appendChild(makeRoomChip(tx.key_name, tx.key_id));
         tr.appendChild(tdKey);
 
         const tdFrom = el("td");
@@ -782,7 +963,7 @@
       els.pendingTransfersSection.classList.add("hidden");
     }
 
-    // Filter keys
+    // Filter & sort keys
     const query = state.keySearch.trim().toLowerCase();
     const filtered = keys.filter((k) => {
       if (state.keyFilter !== "all" && k.status !== state.keyFilter) return false;
@@ -792,6 +973,16 @@
         (k.holder_name && k.holder_name.toLowerCase().includes(query))
       );
     });
+
+    if (state.keySort === "name") {
+      filtered.sort((a, b) => a.name.localeCompare(b.name, "ru", { numeric: true }));
+    } else if (state.keySort === "busy_first") {
+      const rank = { pending_return: 0, issued: 1, available: 2 };
+      filtered.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || a.name.localeCompare(b.name, "ru", { numeric: true }));
+    } else if (state.keySort === "free_first") {
+      const rank = { available: 0, pending_return: 1, issued: 2 };
+      filtered.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || a.name.localeCompare(b.name, "ru", { numeric: true }));
+    }
 
     clearNode(els.keysGrid);
     clearNode(els.keysTbody);
@@ -813,34 +1004,53 @@
       }
     }
 
-    // Live activity feed
+    // Visual Connected Live Timeline
     clearNode(els.liveActivityList);
     const recent = (audit_logs || []).slice(0, 16);
     if (recent.length === 0) {
       const empty = el("div", "empty-state", "Операции появятся здесь в реальном времени.");
       els.liveActivityList.appendChild(empty);
     } else {
-      for (const item of recent) {
-        const row = el("div", "activity-item");
+      recent.forEach((item, idx) => {
+        const meta = ACTION_META[item.action] || { label: item.action, icon: "activity", tone: "neutral" };
+        const row = el("div", "timeline-item");
+        row.style.animationDelay = Math.min(idx * 22, 180) + "ms";
         if (state.flashKeyName && item.key_name_snapshot === state.flashKeyName) {
           row.classList.add("row-flash");
         }
+
+        const rail = el("div", "timeline-rail");
+        const node = el("span", `timeline-node tone-${meta.tone}`);
+        node.appendChild(svgIcon(meta.icon, 14));
+        rail.appendChild(node);
+        row.appendChild(rail);
+
+        const body = el("div", "timeline-body");
         const top = el("div", "activity-top");
-        const label = ACTION_LABELS[item.action] || item.action;
-        const kindText = item.key_name_snapshot ? `${label} · ${item.key_name_snapshot}` : label;
-        top.appendChild(el("span", "activity-kind", kindText));
+        const kindWrap = el("span", "activity-kind");
+        kindWrap.appendChild(document.createTextNode(meta.label));
+        if (item.key_name_snapshot) {
+          kindWrap.appendChild(makeRoomChip(item.key_name_snapshot, item.key_id));
+        }
+        top.appendChild(kindWrap);
         top.appendChild(el("span", "activity-time mono", formatShortTime(item.created_at)));
-        row.appendChild(top);
-        row.appendChild(el("div", "activity-details", item.details));
+        body.appendChild(top);
+        body.appendChild(el("div", "activity-details", item.details));
+        row.appendChild(body);
         els.liveActivityList.appendChild(row);
-      }
+      });
     }
   }
 
   function renderKeysGrid(filtered) {
     filtered.forEach((k, idx) => {
-      const tile = el("div", "key-tile");
-      tile.style.animationDelay = Math.min(idx * 25, 220) + "ms";
+      const statusClass =
+        k.status === "available" ? "tile-available" : k.status === "pending_return" ? "tile-pending" : "tile-issued";
+      const tone = k.status === "available" ? "green" : k.status === "pending_return" ? "blue" : "amber";
+      const emblemIcon = k.status === "available" ? "door-open" : k.status === "pending_return" ? "inbox" : "key";
+
+      const tile = el("div", `key-tile ${statusClass}`);
+      tile.style.animationDelay = Math.min(idx * 24, 220) + "ms";
       if (state.flashKeyName && state.flashKeyName === k.name) {
         tile.classList.add("row-flash");
       }
@@ -851,22 +1061,34 @@
       });
 
       const top = el("div", "key-tile-top");
+      const idRow = el("div", "key-tile-idrow");
+      const emblem = el("span", `key-emblem tone-${tone}`);
+      emblem.appendChild(svgIcon(emblemIcon, 17));
+      idRow.appendChild(emblem);
+
       const titleWrap = el("div");
       titleWrap.appendChild(el("div", "key-tile-name", k.name));
-      titleWrap.appendChild(
-        el("div", "key-tile-meta", k.access_level === "restricted" ? "Спецдоступ" : "Обычный кабинет")
-      );
-      top.appendChild(titleWrap);
+      const metaEl = el("div", k.access_level === "restricted" ? "key-tile-meta is-restricted" : "key-tile-meta");
+      if (k.access_level === "restricted") {
+        metaEl.appendChild(svgIcon("lock", 11));
+        metaEl.appendChild(document.createTextNode("Спецдоступ"));
+      } else {
+        metaEl.appendChild(document.createTextNode("Обычный кабинет"));
+      }
+      titleWrap.appendChild(metaEl);
+      idRow.appendChild(titleWrap);
+      top.appendChild(idRow);
       top.appendChild(statusTagFor(k));
       tile.appendChild(top);
 
       if (k.holder_name) {
         const holder = el("div", "key-tile-holder");
-        holder.appendChild(el("span", "avatar-initials", initials(k.holder_name)));
+        holder.appendChild(makeAvatar(k.holder_name));
         const hInfo = el("div");
         hInfo.appendChild(el("div", "cell-primary", k.holder_name));
-        const via = k.acquired_via === "transfer" ? "по передаче" : "взял сам";
-        const subParts = [via, formatShortTime(k.issued_at)];
+        const via = k.acquired_via === "transfer" ? "передан" : "на руках";
+        const elapsed = formatElapsedTime(k.issued_at);
+        const subParts = [via, elapsed];
         if (k.pending_transfer_to_name) {
           subParts.push("→ " + k.pending_transfer_to_name);
         }
@@ -874,7 +1096,10 @@
         holder.appendChild(hInfo);
         tile.appendChild(holder);
       } else {
-        tile.appendChild(el("div", "key-tile-free", "Ключ на месте, готов к выдаче"));
+        const freeSlot = el("div", "key-tile-free");
+        freeSlot.appendChild(svgIcon("check-circle", 14));
+        freeSlot.appendChild(document.createTextNode("В ключнице · готов к выдаче"));
+        tile.appendChild(freeSlot);
       }
 
       const footer = el("div", "key-tile-footer");
@@ -928,10 +1153,7 @@
       }
 
       const tdName = el("td");
-      const nameBtn = el("button", "key-name-link", k.name);
-      nameBtn.type = "button";
-      nameBtn.addEventListener("click", () => openKeyDrawer(k.id));
-      tdName.appendChild(nameBtn);
+      tdName.appendChild(makeRoomChip(k.name, k.id));
       if (k.access_level === "restricted") {
         tdName.appendChild(el("div", "cell-sub", "Спецдоступ"));
       }
@@ -944,7 +1166,7 @@
       const tdHolder = el("td");
       if (k.holder_name) {
         const wrap = el("div", "person-cell");
-        wrap.appendChild(el("span", "avatar-initials", initials(k.holder_name)));
+        wrap.appendChild(makeAvatar(k.holder_name));
         const info = el("div");
         info.appendChild(el("div", "cell-primary", k.holder_name));
         const via = k.acquired_via === "transfer" ? "по передаче" : "взял сам";
@@ -960,7 +1182,7 @@
       }
       tr.appendChild(tdHolder);
 
-      tr.appendChild(el("td", "mono", formatTs(k.issued_at)));
+      tr.appendChild(el("td", "mono", k.issued_at ? `${formatTs(k.issued_at)} (${formatElapsedTime(k.issued_at)})` : "—"));
 
       const tdActions = el("td", "col-right");
       const wrap = el("div", "row-actions");
@@ -1013,6 +1235,7 @@
     const holdingUsers = users.filter((u) => Number(u.held_keys_count || 0) > 0).length;
 
     clearNode(els.usersKpiStrip);
+    const pctU = (n) => (totalUsers > 0 ? Math.round((n / totalUsers) * 100) : 0);
     const staffMetrics = [
       {
         filter: "all",
@@ -1020,6 +1243,8 @@
         val: totalUsers,
         sub: `Активных: ${users.filter((u) => u.is_active).length}`,
         icon: "users",
+        tone: "primary",
+        pct: totalUsers > 0 ? 100 : 0,
       },
       {
         filter: "bound",
@@ -1027,6 +1252,8 @@
         val: boundUsers,
         sub: unboundUsers > 0 ? `Без привязки: ${unboundUsers}` : "Все сотрудники в боте",
         icon: "user-check",
+        tone: "green",
+        pct: pctU(boundUsers),
       },
       {
         filter: "holding",
@@ -1034,9 +1261,11 @@
         val: holdingUsers,
         sub: "Фильтр по текущим держателям",
         icon: "key",
+        tone: "amber",
+        pct: pctU(holdingUsers),
       },
     ];
-    for (const sm of staffMetrics) {
+    staffMetrics.forEach((sm, idx) => {
       els.usersKpiStrip.appendChild(
         buildKpiCard(
           "users_" + sm.filter,
@@ -1045,10 +1274,11 @@
           sm.sub,
           sm.icon,
           state.userFilter === sm.filter,
-          () => setUserFilter(sm.filter)
+          () => setUserFilter(sm.filter),
+          { tone: sm.tone, pct: sm.pct, idx }
         )
       );
-    }
+    });
 
     const query = state.userSearch.trim().toLowerCase();
     const filtered = users.filter((u) => {
@@ -1076,7 +1306,7 @@
 
       const tdName = el("td");
       const pWrap = el("div", "person-cell");
-      pWrap.appendChild(el("span", "avatar-initials", initials(u.full_name)));
+      pWrap.appendChild(makeAvatar(u.full_name));
       const pInfo = el("div");
       pInfo.appendChild(el("div", "cell-primary", u.full_name));
       const meta = [u.department || "Без кафедры", u.is_active ? "Активен" : "Отключён"].join(" · ");
@@ -1146,7 +1376,14 @@
       tr.appendChild(tdRole);
 
       const tdKey = el("td");
-      if (u.held_key_name) {
+      const userKeys = (state.dashboard.keys || []).filter((k) => k.current_holder_id === u.id);
+      if (userKeys.length > 0) {
+        const chipsWrap = el("div", "key-chips-inline");
+        for (const uk of userKeys) {
+          chipsWrap.appendChild(makeRoomChip(uk.name, uk.id));
+        }
+        tdKey.appendChild(chipsWrap);
+      } else if (u.held_key_name) {
         tdKey.appendChild(el("div", "mono cell-primary", u.held_key_name));
         tdKey.appendChild(el("div", "cell-sub", `Всего ключей: ${u.held_keys_count || 1}`));
       } else {
@@ -1204,8 +1441,23 @@
     for (const item of filtered) {
       const tr = el("tr");
       tr.appendChild(el("td", "mono", formatTs(item.created_at)));
-      tr.appendChild(el("td", "", ACTION_LABELS[item.action] || item.action));
-      tr.appendChild(el("td", "mono", item.key_name_snapshot || "—"));
+
+      const tdOp = el("td");
+      const meta = ACTION_META[item.action] || { label: item.action, icon: "activity", tone: "neutral" };
+      const opBadge = el("span", `op-badge tone-${meta.tone}`);
+      opBadge.appendChild(svgIcon(meta.icon, 13));
+      opBadge.appendChild(document.createTextNode(meta.label));
+      tdOp.appendChild(opBadge);
+      tr.appendChild(tdOp);
+
+      const tdKey = el("td");
+      if (item.key_name_snapshot) {
+        tdKey.appendChild(makeRoomChip(item.key_name_snapshot, item.key_id));
+      } else {
+        tdKey.textContent = "—";
+      }
+      tr.appendChild(tdKey);
+
       tr.appendChild(el("td", "", item.details));
       els.auditTbody.appendChild(tr);
     }
@@ -1241,65 +1493,361 @@
     walk(doc.body, container);
   }
 
-  function renderNotificationsTab() {
-    const { bot, settings, notifications, ws_clients = 0 } = state.dashboard;
+  function parseAdminNotification(n) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(n.html_body || "", "text/html");
+    const plain = (doc.body.textContent || "").replace(/\r/g, "");
+    const rawLines = plain
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s && !/^[━─\-]+$/.test(s));
 
-    clearNode(els.botStatusBox);
-    const statusLine = el("div");
-    if (bot.running) {
-      statusLine.textContent = "Telegram-бот (Aiogram 3): подключён (@" + (bot.username || "bot") + ")";
-    } else if (bot.configured) {
-      statusLine.textContent = "Telegram-бот (Aiogram 3): ошибка (" + (bot.error || "проверьте токен") + ")";
-    } else {
-      statusLine.textContent =
-        "Telegram-бот (Aiogram 3): токен TELEGRAM_BOT_TOKEN не задан в переменных окружения сервера.";
+    const metaByType = {
+      pickup: { icon: "key", tone: "amber", label: "Выдача ключа" },
+      transfer_accept: { icon: "repeat", tone: "blue", label: "Передача завершена" },
+      return_request: { icon: "clock", tone: "blue", label: "Запрос на возврат" },
+      return_confirm: { icon: "check-circle", tone: "green", label: "Возврат подтверждён" },
+      return_reject: { icon: "alert-circle", tone: "red", label: "Возврат отклонён" },
+      reminder: { icon: "bell", tone: "amber", label: "Вечернее напоминание" },
+      test: { icon: "send", tone: "blue", label: "Проверка связи" },
+    };
+    const visual = metaByType[n.event_type] || { icon: "bell", tone: "blue", label: n.title };
+
+    const kvPairs = [];
+    const notes = [];
+    // Skip the first line if it's the uppercase emoji banner
+    rawLines.forEach((line, idx) => {
+      if (idx === 0 && /^[🔑🤝📥✅❌🔔⏰🌙]/.test(line)) {
+        return;
+      }
+      const colonIdx = line.indexOf(":");
+      if (colonIdx > 0 && colonIdx < 24) {
+        const lbl = line.slice(0, colonIdx).trim();
+        const val = line.slice(colonIdx + 1).trim();
+        if (lbl && val) {
+          kvPairs.push({ label: lbl, value: val });
+          return;
+        }
+      }
+      notes.push(line);
+    });
+
+    return { visual, kvPairs, notes, rawLines };
+  }
+
+  function renderAdminChatChips() {
+    if (!els.adminChatChips) return;
+    clearNode(els.adminChatChips);
+    const raw = (els.settingAdminChat.value || "").trim();
+    const ids = raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const id of ids) {
+      const chip = el("span", "target-chip mono");
+      chip.appendChild(el("span", "target-chip-dot"));
+      chip.appendChild(document.createTextNode("Chat " + id));
+      els.adminChatChips.appendChild(chip);
     }
-    els.botStatusBox.appendChild(statusLine);
-    els.botStatusBox.appendChild(el("div", "cell-sub", `Активных WebSocket-сессий панели: ${ws_clients}`));
+  }
+
+  function formatCountdownToTime(hhmm) {
+    const m = /^(\d{2}):(\d{2})$/.exec(hhmm || "");
+    if (!m) return "";
+    const now = new Date();
+    const target = new Date(now);
+    target.setHours(Number(m[1]), Number(m[2]), 0, 0);
+    let labelPrefix = "Сегодня";
+    if (target <= now) {
+      target.setDate(target.getDate() + 1);
+      labelPrefix = "Завтра";
+    }
+    const diffMin = Math.max(1, Math.round((target.getTime() - now.getTime()) / 60000));
+    const hrs = Math.floor(diffMin / 60);
+    const mins = diffMin % 60;
+    const rel = hrs > 0 ? `${hrs} ч ${mins} мин` : `${mins} мин`;
+    return `${labelPrefix} в ${hhmm} (через ${rel})`;
+  }
+
+  function syncScheduleControls() {
+    const val = (els.settingEodTime.value || "19:00").trim();
+    document.querySelectorAll("[data-eod-preset]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.eodPreset === val);
+    });
+    if (!els.schedulePreviewBox || !state.dashboard) return;
+    const heldCount = state.dashboard.keys.filter((k) => k.status !== "available").length;
+    const holdersSet = new Set(
+      state.dashboard.keys.filter((k) => k.current_holder_id).map((k) => k.current_holder_id)
+    );
+    clearNode(els.schedulePreviewBox);
+    const ic = el("span", "schedule-preview-icon");
+    ic.appendChild(svgIcon("calendar-clock", 17));
+    els.schedulePreviewBox.appendChild(ic);
+
+    const txtWrap = el("div");
+    const lastDate = (state.dashboard.settings && state.dashboard.settings.last_reminder_date) || "";
+    const nextRun = formatCountdownToTime(val || "19:00");
+    const statusLine = [
+      nextRun ? `Следующая проверка: ${nextRun}` : "",
+      lastDate ? `Последняя рассылка: ${lastDate}` : "Сегодня авто-рассылка ещё не запускалась",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    txtWrap.appendChild(
+      el(
+        "div",
+        "",
+        `Ежедневно в ${val || "19:00"} бот проверит открытые ключи (сейчас на руках: ${heldCount} у ${holdersSet.size} преп.) и отправит им кнопки сдачи прямо в Telegram.`
+      )
+    );
+    txtWrap.appendChild(el("div", "cell-sub", statusLine));
+    els.schedulePreviewBox.appendChild(txtWrap);
+
+    if (els.triggerEodLabel) {
+      els.triggerEodLabel.textContent =
+        heldCount > 0 ? `Напомнить сейчас (${heldCount} ключ.)` : "Проверить и отправить сводку";
+    }
+  }
+
+  function renderNotificationsTab() {
+    const { bot, settings, notifications, users, keys, ws_clients = 0 } = state.dashboard;
+
+    const teachers = users.filter((u) => u.role === "teacher" && u.is_active);
+    const boundTeachers = teachers.filter((u) => Boolean(u.telegram_id));
+    const deliveredTg = notifications.filter((n) => n.delivered_telegram).length;
+    const eodTime = (settings && settings.eod_reminder_time) || "19:00";
+
+    // 1. Bot KPI Strip
+    clearNode(els.botKpiStrip);
+    const botStatusVal = bot.running ? "Активен" : bot.configured ? "Ошибка" : "Выключен";
+    const botStatusSub = bot.running ? `@${bot.username || "bot"} · WS: ${ws_clients}` : "Проверьте TELEGRAM_BOT_TOKEN";
+    const covPctKpi = teachers.length > 0 ? Math.round((boundTeachers.length / teachers.length) * 100) : 0;
+    els.botKpiStrip.appendChild(
+      buildKpiCard("bot_status", "Telegram-бот", botStatusVal, botStatusSub, "bot", false, () =>
+        testAdminChat(els.testAdminChatBtn),
+        { tone: bot.running ? "green" : "amber", pct: bot.running ? 100 : 20, idx: 0 }
+      )
+    );
+    els.botKpiStrip.appendChild(
+      buildKpiCard(
+        "bot_eod",
+        "Автонапоминание",
+        eodTime,
+        `На руках: ${keys.filter((k) => k.status !== "available").length} ключ.`,
+        "calendar-clock",
+        false,
+        () => els.settingEodTime.focus(),
+        { tone: "primary", idx: 1 }
+      )
+    );
+    els.botKpiStrip.appendChild(
+      buildKpiCard(
+        "bot_cov",
+        "Охват преподавателей",
+        `${boundTeachers.length} / ${teachers.length}`,
+        boundTeachers.length === teachers.length ? "Все подключены к боту" : "Нажмите для списка без TG",
+        "user-check",
+        false,
+        () => {
+          switchTab("users");
+          setUserFilter(boundTeachers.length < teachers.length ? "unbound" : "all");
+        },
+        { tone: "blue", pct: covPctKpi, idx: 2 }
+      )
+    );
+    els.botKpiStrip.appendChild(
+      buildKpiCard(
+        "bot_notifs",
+        "Уведомления",
+        notifications.length,
+        `В Telegram: ${deliveredTg} · В журнале: ${notifications.length - deliveredTg}`,
+        "bell",
+        false,
+        () => {
+          state.notifDelivery = "all";
+          state.notifType = "";
+          els.notifTypeFilter.value = "";
+          document.querySelectorAll("[data-notif-delivery]").forEach((b) => {
+            b.classList.toggle("active", b.dataset.notifDelivery === "all");
+          });
+          renderNotificationsTab();
+        },
+        { tone: "amber", pct: notifications.length > 0 ? Math.round((deliveredTg / notifications.length) * 100) : 0, idx: 3 }
+      )
+    );
+
+    // 2. Hero Connection Card
+    els.botBeacon.classList.remove("is-online", "is-error");
+    els.botHeroBadge.className = "status-tag";
+    if (bot.running) {
+      els.botBeacon.classList.add("is-online");
+      els.botHeroTitle.textContent = "@" + (bot.username || "bot");
+      els.botHeroBadge.classList.add("status-available");
+      els.botHeroBadge.textContent = "Подключён";
+      els.botHeroSub.textContent = `Aiogram 3 polling активен · WebSocket-клиентов: ${ws_clients}`;
+      els.botCopyLinkBtn.classList.remove("hidden");
+    } else if (bot.configured) {
+      els.botBeacon.classList.add("is-error");
+      els.botHeroTitle.textContent = "Ошибка Telegram-бота";
+      els.botHeroBadge.classList.add("status-restricted");
+      els.botHeroBadge.textContent = "Ошибка";
+      els.botHeroSub.textContent = bot.error || "Проверьте токен TELEGRAM_BOT_TOKEN";
+      els.botCopyLinkBtn.classList.add("hidden");
+    } else {
+      els.botHeroTitle.textContent = "Telegram-бот не настроен";
+      els.botHeroBadge.classList.add("status-issued");
+      els.botHeroBadge.textContent = "Локальный режим";
+      els.botHeroSub.textContent = "Задайте TELEGRAM_BOT_TOKEN в переменных окружения сервера";
+      els.botCopyLinkBtn.classList.add("hidden");
+    }
+
+    const covPct = teachers.length > 0 ? Math.round((boundTeachers.length / teachers.length) * 100) : 0;
+    els.botCoverageText.textContent = `${boundTeachers.length} из ${teachers.length} (${covPct}%)`;
+    els.botCoverageFill.style.width = covPct + "%";
+
+    // Recipients chips (linked admins + configured admin chats)
+    clearNode(els.botRecipientsList);
+    const adminTgUsers = users.filter((u) => u.role === "admin" && u.is_active && u.telegram_id);
+    const chatIds = ((settings && settings.admin_chat_id) || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const adm of adminTgUsers) {
+      const chip = el("span", "target-chip");
+      chip.appendChild(el("span", "target-chip-dot"));
+      chip.appendChild(document.createTextNode(`${adm.full_name}${adm.telegram_username ? " (@" + adm.telegram_username + ")" : ""}`));
+      els.botRecipientsList.appendChild(chip);
+    }
+    for (const cid of chatIds) {
+      const chip = el("span", "target-chip mono");
+      chip.appendChild(el("span", "target-chip-dot"));
+      chip.appendChild(document.createTextNode("Чат " + cid));
+      els.botRecipientsList.appendChild(chip);
+    }
+    if (adminTgUsers.length === 0 && chatIds.length === 0) {
+      els.botRecipientsList.appendChild(
+        el("span", "cell-sub", "Получатели не настроены — укажите ID админ-чата ниже или привяжите Telegram администратора.")
+      );
+    }
 
     if (document.activeElement !== els.settingAdminChat) {
-      els.settingAdminChat.value = settings.admin_chat_id || "";
+      els.settingAdminChat.value = (settings && settings.admin_chat_id) || "";
     }
     if (document.activeElement !== els.settingEodTime) {
-      els.settingEodTime.value = settings.eod_reminder_time || "19:00";
+      els.settingEodTime.value = eodTime;
     }
+    renderAdminChatChips();
+    syncScheduleControls();
+
+    // 3. Structured Notification Center
+    const filtered = notifications.filter((n) => {
+      if (state.notifDelivery === "tg" && !n.delivered_telegram) return false;
+      if (state.notifDelivery === "local" && n.delivered_telegram) return false;
+      if (state.notifType === "pickup" && n.event_type !== "pickup") return false;
+      if (state.notifType === "return" && !n.event_type.startsWith("return")) return false;
+      if (state.notifType === "transfer" && !n.event_type.startsWith("transfer")) return false;
+      if (state.notifType === "reminder" && n.event_type !== "reminder" && n.event_type !== "test") return false;
+      return true;
+    });
 
     clearNode(els.notificationsFeed);
-    if (!notifications.length) {
-      const empty = el("div", "empty-state");
-      empty.textContent = "Уведомления появятся здесь после операций с ключами.";
-      els.notificationsFeed.appendChild(empty);
+    if (filtered.length === 0) {
+      els.notificationsEmpty.classList.remove("hidden");
       return;
     }
+    els.notificationsEmpty.classList.add("hidden");
 
-    for (const n of notifications) {
-      const card = el("div", "notif-item");
-      const meta = el("div", "notif-meta");
-      meta.appendChild(el("span", "cell-primary", n.title));
-      const rightMeta = n.delivered_telegram
-        ? formatTs(n.created_at) + " · отправлено в Telegram"
-        : formatTs(n.created_at) + " · локальный журнал";
-      meta.appendChild(el("span", "mono", rightMeta));
-      card.appendChild(meta);
+    filtered.forEach((n, idx) => {
+      const { visual, kvPairs, notes } = parseAdminNotification(n);
+      const card = el("div", "notif-card");
+      card.style.animationDelay = Math.min(idx * 25, 180) + "ms";
 
-      const body = el("div", "notif-body");
-      renderSafeTelegramHtml(body, n.html_body);
-      card.appendChild(body);
+      const head = el("div", "notif-card-head");
+      const left = el("div", "notif-card-left");
+      const iconBox = el("span", `notif-icon-badge tone-${visual.tone}`);
+      iconBox.appendChild(svgIcon(visual.icon, 16));
+      left.appendChild(iconBox);
+
+      const titleWrap = el("div");
+      titleWrap.appendChild(el("div", "notif-card-title", n.title || visual.label));
+      titleWrap.appendChild(el("div", "notif-card-time mono", formatTs(n.created_at)));
+      left.appendChild(titleWrap);
+      head.appendChild(left);
+
+      const deliveryTag = el(
+        "span",
+        n.delivered_telegram ? "status-tag status-available" : "status-tag",
+        n.delivered_telegram ? "В Telegram" : "Журнал"
+      );
+      head.appendChild(deliveryTag);
+      card.appendChild(head);
+
+      if (kvPairs.length > 0) {
+        const kvGrid = el("div", "notif-kv-grid");
+        for (const pair of kvPairs) {
+          const kv = el("div", "notif-kv");
+          kv.appendChild(el("span", "notif-kv-label", pair.label));
+          kv.appendChild(el("span", "notif-kv-val", pair.value));
+          kvGrid.appendChild(kv);
+        }
+        card.appendChild(kvGrid);
+      }
+
+      if (notes.length > 0) {
+        card.appendChild(el("div", "cell-sub", notes.join(" ")));
+      }
+
+      const foot = el("div", "notif-card-foot");
+      foot.appendChild(el("span", "cell-sub", visual.label));
+      const toggleBtn = makeButton("btn btn-ghost btn-xs", "chevron-down", "Текст в Telegram");
+      const rawBox = el("div", "notif-raw-box hidden");
+      renderSafeTelegramHtml(rawBox, n.html_body);
+
+      toggleBtn.addEventListener("click", () => {
+        const isOpen = !rawBox.classList.contains("hidden");
+        rawBox.classList.toggle("hidden", isOpen);
+        const ic = toggleBtn.querySelector(".btn-icon");
+        const txt = toggleBtn.querySelector("span:last-child");
+        if (ic) {
+          clearNode(ic);
+          ic.appendChild(svgIcon(isOpen ? "chevron-down" : "chevron-up", 13));
+        }
+        if (txt) txt.textContent = isOpen ? "Текст в Telegram" : "Скрыть текст";
+      });
+      foot.appendChild(toggleBtn);
+      card.appendChild(foot);
+      card.appendChild(rawBox);
+
       els.notificationsFeed.appendChild(card);
-    }
+    });
   }
 
   /* Slide-Over Key Inspector Drawer */
+  let drawerCloseTimer = null;
   function openKeyDrawer(keyId) {
     if (!state.dashboard) return;
+    if (drawerCloseTimer) {
+      clearTimeout(drawerCloseTimer);
+      drawerCloseTimer = null;
+    }
     state.drawerKeyId = keyId;
     renderKeyDrawer();
-    els.drawerBackdrop.classList.remove("hidden");
+    els.drawerBackdrop.classList.remove("is-closing", "hidden");
   }
 
-  function closeDrawer() {
+  function closeDrawer(immediate = false) {
     state.drawerKeyId = null;
-    els.drawerBackdrop.classList.add("hidden");
+    if (immediate || els.drawerBackdrop.classList.contains("hidden")) {
+      els.drawerBackdrop.classList.remove("is-closing");
+      els.drawerBackdrop.classList.add("hidden");
+      return;
+    }
+    els.drawerBackdrop.classList.add("is-closing");
+    if (drawerCloseTimer) clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = setTimeout(() => {
+      els.drawerBackdrop.classList.add("hidden");
+      els.drawerBackdrop.classList.remove("is-closing");
+    }, 155);
   }
 
   function renderKeyDrawer() {
@@ -1331,7 +1879,7 @@
     if (k.holder_name) {
       const holderCard = el("div", "info-list");
       const pWrap = el("div", "person-cell");
-      pWrap.appendChild(el("span", "avatar-initials", initials(k.holder_name)));
+      pWrap.appendChild(makeAvatar(k.holder_name));
       const pInfo = el("div");
       pInfo.appendChild(el("div", "cell-primary", k.holder_name));
       const via = k.acquired_via === "transfer" ? "Получен по передаче" : "Взят самостоятельно / выдан админом";
@@ -1427,15 +1975,24 @@
     if (keyLogs.length === 0) {
       histSec.appendChild(el("div", "cell-sub", "Операций по этому ключу пока не зафиксировано."));
     } else {
-      const list = el("div", "activity-list");
+      const list = el("div", "activity-list timeline-list");
       list.style.maxHeight = "300px";
       for (const item of keyLogs) {
-        const row = el("div", "activity-item");
+        const meta = ACTION_META[item.action] || { label: item.action, icon: "activity", tone: "neutral" };
+        const row = el("div", "timeline-item");
+        const rail = el("div", "timeline-rail");
+        const node = el("span", `timeline-node tone-${meta.tone}`);
+        node.appendChild(svgIcon(meta.icon, 13));
+        rail.appendChild(node);
+        row.appendChild(rail);
+
+        const body = el("div", "timeline-body");
         const top = el("div", "activity-top");
-        top.appendChild(el("span", "activity-kind", ACTION_LABELS[item.action] || item.action));
+        top.appendChild(el("span", "activity-kind", meta.label));
         top.appendChild(el("span", "activity-time mono", formatTs(item.created_at)));
-        row.appendChild(top);
-        row.appendChild(el("div", "activity-details", item.details));
+        body.appendChild(top);
+        body.appendChild(el("div", "activity-details", item.details));
+        row.appendChild(body);
         list.appendChild(row);
       }
       histSec.appendChild(list);
@@ -1576,14 +2133,35 @@
     });
   }
 
-  function closeModal() {
-    els.modalBackdrop.classList.add("hidden");
+  let modalCloseTimer = null;
+  function showModal() {
+    if (modalCloseTimer) {
+      clearTimeout(modalCloseTimer);
+      modalCloseTimer = null;
+    }
+    els.modalBackdrop.classList.remove("is-closing", "hidden");
+  }
+
+  function closeModal(immediate = false) {
     els.modalError.classList.add("hidden");
-    els.modalSubmit.textContent = "Сохранить";
-    els.modalSubmit.className = "btn btn-primary";
     state.modalMode = null;
     state.modalTargetId = null;
     state.confirmCallback = null;
+    if (immediate || els.modalBackdrop.classList.contains("hidden")) {
+      els.modalBackdrop.classList.remove("is-closing");
+      els.modalBackdrop.classList.add("hidden");
+      els.modalSubmit.textContent = "Сохранить";
+      els.modalSubmit.className = "btn btn-primary";
+      return;
+    }
+    els.modalBackdrop.classList.add("is-closing");
+    if (modalCloseTimer) clearTimeout(modalCloseTimer);
+    modalCloseTimer = setTimeout(() => {
+      els.modalBackdrop.classList.add("hidden");
+      els.modalBackdrop.classList.remove("is-closing");
+      els.modalSubmit.textContent = "Сохранить";
+      els.modalSubmit.className = "btn btn-primary";
+    }, 145);
   }
 
   function openConfirmModal({ title, message, confirmLabel, danger = true, onConfirm }) {
@@ -1600,7 +2178,7 @@
     els.modalFields.appendChild(box);
 
     els.modalError.classList.add("hidden");
-    els.modalBackdrop.classList.remove("hidden");
+    showModal();
     els.modalSubmit.focus();
   }
 
@@ -1645,7 +2223,12 @@
 
     const userSelect = el("select", "input");
     userSelect.name = "user_id";
-    for (const u of activeTeachers) {
+    const sortedTeachers = [...activeTeachers].sort((a, b) => {
+      const tgDiff = (b.telegram_id ? 1 : 0) - (a.telegram_id ? 1 : 0);
+      if (tgDiff !== 0) return tgDiff;
+      return Number(a.held_keys_count || 0) - Number(b.held_keys_count || 0) || a.full_name.localeCompare(b.full_name, "ru");
+    });
+    for (const u of sortedTeachers) {
       const cnt = Number(u.held_keys_count || 0);
       const tg = u.telegram_id ? "TG подключён" : "TG не привязан";
       const label = `${u.full_name} (${cnt > 0 ? "ключей: " + cnt + ", " : ""}${tg})`;
@@ -1660,12 +2243,12 @@
       el(
         "div",
         "field-hint",
-        "После выдачи преподаватель получит мгновенное сообщение в Telegram-боте, а ключ появится у него в меню /start."
+        "После выдачи преподаватель получит мгновенное сообщение в Telegram-боте с кнопками возврата и передачи."
       )
     );
 
     els.modalError.classList.add("hidden");
-    els.modalBackdrop.classList.remove("hidden");
+    showModal();
     keySelect.focus();
   }
 
@@ -1696,7 +2279,7 @@
     els.modalFields.appendChild(makeField("Уровень доступа", levelSelect));
 
     els.modalError.classList.add("hidden");
-    els.modalBackdrop.classList.remove("hidden");
+    showModal();
     nameInput.focus();
   }
 
@@ -1793,12 +2376,15 @@
     }
 
     els.modalError.classList.add("hidden");
-    els.modalBackdrop.classList.remove("hidden");
+    showModal();
     nameInput.focus();
   }
 
   function switchTab(tab) {
     state.activeTab = tab;
+    try {
+      localStorage.setItem("rf_tab", tab);
+    } catch (_err) {}
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
@@ -1820,6 +2406,7 @@
     const btnIconSlot = els.primaryBtn.querySelector(".btn-icon");
     if (btnIconSlot) {
       clearNode(btnIconSlot);
+      btnIconSlot.dataset.icon = iconName;
       btnIconSlot.appendChild(svgIcon(iconName, 15));
     }
     els.sidebar.classList.remove("open");
@@ -1909,6 +2496,9 @@
   document.querySelectorAll("[data-key-view]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.keyView = btn.dataset.keyView;
+      try {
+        localStorage.setItem("rf_key_view", state.keyView);
+      } catch (_err) {}
       document.querySelectorAll("[data-key-view]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       renderKeysTab();
@@ -1928,6 +2518,27 @@
     renderKeysTab();
   });
 
+  els.keysSort.addEventListener("change", () => {
+    state.keySort = els.keysSort.value;
+    renderKeysTab();
+  });
+
+  els.confirmAllReturnsBtn.addEventListener("click", async () => {
+    if (!state.dashboard || !state.dashboard.pending_returns.length) return;
+    const list = [...state.dashboard.pending_returns];
+    await withButtonLoading(els.confirmAllReturnsBtn, async () => {
+      let okCount = 0;
+      for (const rr of list) {
+        try {
+          await apiFetch(`/api/returns/${rr.id}/confirm`, { method: "POST" });
+          okCount += 1;
+        } catch (_err) {}
+      }
+      showToast(`Подтверждено возвратов: ${okCount} из ${list.length}.`);
+      await loadDashboard();
+    });
+  });
+
   els.usersSearch.addEventListener("input", () => {
     state.userSearch = els.usersSearch.value;
     renderUsersTab();
@@ -1941,6 +2552,75 @@
   els.auditActionFilter.addEventListener("change", () => {
     state.auditAction = els.auditActionFilter.value;
     renderAuditTab();
+  });
+
+  els.keysResetBtn.addEventListener("click", () => {
+    state.keySearch = "";
+    state.keySort = "default";
+    els.keysSearch.value = "";
+    els.keysSort.value = "default";
+    setKeyFilter("all");
+  });
+
+  els.usersResetBtn.addEventListener("click", () => {
+    state.userSearch = "";
+    els.usersSearch.value = "";
+    setUserFilter("all");
+  });
+
+  els.notifResetBtn.addEventListener("click", () => {
+    state.notifDelivery = "all";
+    state.notifType = "";
+    els.notifTypeFilter.value = "";
+    document.querySelectorAll("[data-notif-delivery]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.notifDelivery === "all");
+    });
+    renderNotificationsTab();
+  });
+
+  document.querySelectorAll("[data-notif-delivery]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.notifDelivery = btn.dataset.notifDelivery;
+      document.querySelectorAll("[data-notif-delivery]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderNotificationsTab();
+    });
+  });
+
+  els.notifTypeFilter.addEventListener("change", () => {
+    state.notifType = els.notifTypeFilter.value;
+    renderNotificationsTab();
+  });
+
+  document.querySelectorAll("[data-eod-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      els.settingEodTime.value = btn.dataset.eodPreset;
+      syncScheduleControls();
+    });
+  });
+
+  els.settingEodTime.addEventListener("input", syncScheduleControls);
+  els.settingAdminChat.addEventListener("input", renderAdminChatChips);
+
+  els.copyMyidBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText("/myid");
+      showToast("Команда «/myid» скопирована. Отправьте её в чат с ботом.");
+    } catch (_err) {
+      showToast("Команда: /myid");
+    }
+  });
+
+  els.botCopyLinkBtn.addEventListener("click", async () => {
+    const uname = state.dashboard && state.dashboard.bot && state.dashboard.bot.username;
+    if (!uname) return;
+    const url = `https://t.me/${uname}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(`Ссылка ${url} скопирована.`);
+    } catch (_err) {
+      showToast(url);
+    }
   });
 
   async function downloadCsv(btn) {

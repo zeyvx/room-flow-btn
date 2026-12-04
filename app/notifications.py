@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import logging
 import os
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -32,6 +33,20 @@ def _format_user_line(full_name: str, username: str | None) -> str:
         clean_u = username.lstrip("@")
         return f"{safe_name} (<code>@{html.escape(clean_u)}</code>)"
     return safe_name
+
+
+def _normalize_excludes(
+    exclude_chat_id: int | None = None,
+    exclude_chat_ids: Iterable[int | None] | None = None,
+) -> set[int]:
+    excluded: set[int] = set()
+    if exclude_chat_id is not None:
+        excluded.add(int(exclude_chat_id))
+    if exclude_chat_ids is not None:
+        for cid in exclude_chat_ids:
+            if cid is not None:
+                excluded.add(int(cid))
+    return excluded
 
 
 async def _get_admin_chat_targets() -> list[int]:
@@ -72,13 +87,16 @@ async def _record_and_send_admin(
     html_body: str,
     reply_markup: InlineKeyboardMarkup | None = None,
     exclude_chat_id: int | None = None,
+    exclude_chat_ids: Iterable[int | None] | None = None,
 ) -> None:
+    excluded = _normalize_excludes(exclude_chat_id, exclude_chat_ids)
     delivered = 0
     bot = get_bot_instance()
     if bot is not None:
         targets = await _get_admin_chat_targets()
         for chat_id in targets:
-            if exclude_chat_id is not None and chat_id == exclude_chat_id:
+            if chat_id in excluded:
+                # Teacher/actor in this chat already received a direct message or live menu update
                 delivered += 1
                 continue
             try:
@@ -110,34 +128,82 @@ async def send_teacher_dm(
     telegram_id: int | None,
     text: str,
     reply_markup: InlineKeyboardMarkup | None = None,
+    replace_menu: bool = True,
 ) -> bool:
     if not telegram_id:
         return False
     bot = get_bot_instance()
     if bot is None:
         return False
+
+    markup = reply_markup or InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🏠 Открыть меню", callback_data="menu:home")]
+        ]
+    )
+
+    if replace_menu:
+        db_read = await get_db()
+        old_msg_id: int | None = None
+        try:
+            cur = await db_read.execute(
+                "SELECT last_menu_msg_id FROM users WHERE telegram_id = ?",
+                (telegram_id,),
+            )
+            row = await cur.fetchone()
+            if row and row["last_menu_msg_id"]:
+                old_msg_id = int(row["last_menu_msg_id"])
+        finally:
+            await db_read.close()
+
+        if old_msg_id:
+            try:
+                await bot.delete_message(chat_id=telegram_id, message_id=old_msg_id)
+            except Exception:
+                pass
+
     try:
-        await bot.send_message(
+        sent = await bot.send_message(
             chat_id=telegram_id,
             text=text,
             parse_mode="HTML",
-            reply_markup=reply_markup,
+            reply_markup=markup,
         )
+        if replace_menu:
+            db_write = await get_db()
+            try:
+                await db_write.execute(
+                    "UPDATE users SET last_menu_msg_id = ? WHERE telegram_id = ?",
+                    (sent.message_id, telegram_id),
+                )
+                await db_write.commit()
+            finally:
+                await db_write.close()
         return True
     except Exception as exc:
         logger.warning("Failed to DM teacher %s: %s", telegram_id, exc)
         return False
 
 
-async def notify_admin_pickup(key_name: str, user_name: str, username: str | None, ts: str) -> None:
+async def notify_admin_pickup(
+    key_name: str,
+    user_name: str,
+    username: str | None,
+    ts: str,
+    exclude_chat_ids: Iterable[int | None] | None = None,
+) -> None:
     text = (
-        "🔑 <b>ВЫДАЧА КЛЮЧА</b>\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"<b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
-        f"<b>Взял:</b> {_format_user_line(user_name, username)}\n"
-        f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
+        "🔑 <b>Выдача ключа</b>\n\n"
+        f"• <b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
+        f"• <b>Получил(а):</b> {_format_user_line(user_name, username)}\n"
+        f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
     )
-    await _record_and_send_admin("pickup", f"Выдача: {key_name}", text)
+    await _record_and_send_admin(
+        "pickup",
+        f"Выдача: {key_name}",
+        text,
+        exclude_chat_ids=exclude_chat_ids,
+    )
 
 
 async def notify_admin_transfer_completed(
@@ -147,16 +213,21 @@ async def notify_admin_transfer_completed(
     to_name: str,
     to_username: str | None,
     ts: str,
+    exclude_chat_ids: Iterable[int | None] | None = None,
 ) -> None:
     text = (
-        "🤝 <b>ПЕРЕДАЧА КЛЮЧА ПОДТВЕРЖДЕНА</b>\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"<b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
-        f"<b>От кого:</b> {_format_user_line(from_name, from_username)}\n"
-        f"<b>Кому:</b> {_format_user_line(to_name, to_username)}\n"
-        f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
+        "🤝 <b>Передача ключа завершена</b>\n\n"
+        f"• <b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
+        f"• <b>Передал(а):</b> {_format_user_line(from_name, from_username)}\n"
+        f"• <b>Принял(а):</b> {_format_user_line(to_name, to_username)}\n"
+        f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
     )
-    await _record_and_send_admin("transfer_accept", f"Передача: {key_name}", text)
+    await _record_and_send_admin(
+        "transfer_accept",
+        f"Передача: {key_name}",
+        text,
+        exclude_chat_ids=exclude_chat_ids,
+    )
 
 
 async def notify_admin_return_request(
@@ -165,25 +236,29 @@ async def notify_admin_return_request(
     user_name: str,
     username: str | None,
     ts: str,
+    exclude_chat_ids: Iterable[int | None] | None = None,
 ) -> None:
     text = (
-        "📥 <b>ЗАПРОС НА ВОЗВРАТ КЛЮЧА</b>\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"<b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
-        f"<b>Сдаёт:</b> {_format_user_line(user_name, username)}\n"
-        f"<b>Запрос отправлен:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
+        "📥 <b>Запрос на возврат ключа</b>\n\n"
+        f"• <b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
+        f"• <b>Сдаёт:</b> {_format_user_line(user_name, username)}\n"
+        f"• <b>Заявка №{return_id}:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
         "<i>Подтвердите или отклоните возврат в веб-панели администратора RoomFlow.</i>"
     )
-    await _record_and_send_admin("return_request", f"Запрос возврата: {key_name}", text)
+    await _record_and_send_admin(
+        "return_request",
+        f"Запрос возврата: {key_name}",
+        text,
+        exclude_chat_ids=exclude_chat_ids,
+    )
 
 
 async def send_test_admin_notification() -> dict[str, Any]:
     ts = now_iso()
     text = (
-        "🔔 <b>ПРОВЕРКА УВЕДОМЛЕНИЙ ROOMFLOW</b>\n"
-        "━━━━━━━━━━━━━━━\n"
+        "🔔 <b>Проверка уведомлений RoomFlow</b>\n\n"
         "Веб-панель администратора успешно связана с Telegram-ботом.\n"
-        f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
+        f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
     )
     bot = get_bot_instance()
     targets = await _get_admin_chat_targets()
@@ -223,62 +298,69 @@ async def notify_admin_return_resolved(
     confirmed: bool,
     ts: str,
     exclude_chat_id: int | None = None,
+    exclude_chat_ids: Iterable[int | None] | None = None,
 ) -> None:
     if confirmed:
         text = (
-            "✅ <b>ВОЗВРАТ ПОДТВЕРЖДЁН</b>\n"
-            "━━━━━━━━━━━━━━━\n"
-            f"<b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
-            f"<b>Сдал:</b> {html.escape(holder_name)}\n"
-            f"<b>Подтвердил:</b> {html.escape(admin_label)}\n"
-            f"<b>Статус:</b> доступно\n"
-            f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
+            "✅ <b>Возврат ключа подтверждён</b>\n\n"
+            f"• <b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
+            f"• <b>Сдал(а):</b> {html.escape(holder_name)}\n"
+            f"• <b>Подтвердил(а):</b> {html.escape(admin_label)}\n"
+            f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
         )
         await _record_and_send_admin(
             "return_confirm",
             f"Возврат подтверждён: {key_name}",
             text,
             exclude_chat_id=exclude_chat_id,
+            exclude_chat_ids=exclude_chat_ids,
         )
     else:
         text = (
-            "❌ <b>ВОЗВРАТ ОТКЛОНЁН</b>\n"
-            "━━━━━━━━━━━━━━━\n"
-            f"<b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
-            f"<b>Держатель:</b> {html.escape(holder_name)}\n"
-            f"<b>Решение:</b> {html.escape(admin_label)}\n"
-            f"<b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
+            "❌ <b>Возврат ключа отклонён</b>\n\n"
+            f"• <b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
+            f"• <b>Держатель:</b> {html.escape(holder_name)}\n"
+            f"• <b>Решение:</b> {html.escape(admin_label)}\n"
+            f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
         )
         await _record_and_send_admin(
             "return_reject",
             f"Возврат отклонён: {key_name}",
             text,
             exclude_chat_id=exclude_chat_id,
+            exclude_chat_ids=exclude_chat_ids,
         )
 
 
-async def notify_admin_eod_summary(unreturned_rows: list[dict[str, Any]], ts: str) -> None:
+async def notify_admin_eod_summary(
+    unreturned_rows: list[dict[str, Any]],
+    ts: str,
+    exclude_chat_ids: Iterable[int | None] | None = None,
+) -> None:
     if not unreturned_rows:
         text = (
-            "🌙 <b>ВЕЧЕРНЯЯ СВОДКА</b>\n"
-            "━━━━━━━━━━━━━━━\n"
+            "🌙 <b>Вечерняя сводка по ключам</b>\n\n"
             "Все ключи возвращены и находятся на месте.\n"
-            f"<b>Время проверки:</b> <code>{html.escape(format_short_time(ts))}</code>"
+            f"• <b>Время проверки:</b> <code>{html.escape(format_short_time(ts))}</code>"
         )
     else:
         lines = [
-            "⏰ <b>НАПОМИНАНИЕ: НЕВОЗВРАЩЁННЫЕ КЛЮЧИ</b>",
-            "━━━━━━━━━━━━━━━",
+            "⏰ <b>Вечерняя сводка: невозвращённые ключи</b>",
+            "",
         ]
         for idx, item in enumerate(unreturned_rows, start=1):
-            status_note = "ожидает подтверждения возврата" if item["status"] == "pending_return" else "на руках"
+            status_note = "ждёт подтверждения" if item["status"] == "pending_return" else "на руках"
             lines.append(
                 f"{idx}. <code>{html.escape(item['name'])}</code> — "
                 f"{html.escape(item['holder_name'])} "
                 f"(<i>{status_note}</i>, с <code>{html.escape(format_short_time(item['issued_at']))}</code>)"
             )
-        lines.append("━━━━━━━━━━━━━━━")
-        lines.append(f"<b>Всего не сдано:</b> {len(unreturned_rows)}")
+        lines.extend(["", f"<b>Всего не сдано:</b> {len(unreturned_rows)}"])
         text = "\n".join(lines)
 
-    await _record_and_send_admin("reminder", "Вечерняя сводка по ключам", text)
+    await _record_and_send_admin(
+        "reminder",
+        "Вечерняя сводка по ключам",
+        text,
+        exclude_chat_ids=exclude_chat_ids,
+    )

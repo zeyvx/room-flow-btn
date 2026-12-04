@@ -25,6 +25,26 @@ def format_short_time(iso_ts: str | None) -> str:
         return iso_ts
 
 
+def format_elapsed_short(iso_ts: str | None) -> str:
+    if not iso_ts:
+        return ""
+    try:
+        dt = datetime.strptime(iso_ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LOCAL_TZ)
+        delta = datetime.now(LOCAL_TZ) - dt
+        total_mins = max(0, int(delta.total_seconds() // 60))
+        if total_mins < 1:
+            return "только что"
+        if total_mins < 60:
+            return f"{total_mins} мин"
+        hours, mins = divmod(total_mins, 60)
+        if hours < 24:
+            return f"{hours} ч {mins} мин" if mins else f"{hours} ч"
+        days, rem_hours = divmod(hours, 24)
+        return f"{days} д {rem_hours} ч" if rem_hours else f"{days} д"
+    except ValueError:
+        return ""
+
+
 async def get_db() -> aiosqlite.Connection:
     db = await aiosqlite.connect(DB_PATH)
     db.row_factory = aiosqlite.Row
@@ -48,6 +68,7 @@ async def init_db() -> None:
                 role TEXT NOT NULL CHECK(role IN ('admin', 'teacher')) DEFAULT 'teacher',
                 can_access_restricted INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
+                last_menu_msg_id INTEGER,
                 created_at TEXT NOT NULL
             );
 
@@ -111,6 +132,11 @@ async def init_db() -> None:
         )
 
         # Safe migrations for pre-existing databases
+        cur_ucols = await db.execute("PRAGMA table_info(users)")
+        ucols = {r["name"] for r in await cur_ucols.fetchall()}
+        if "last_menu_msg_id" not in ucols:
+            await db.execute("ALTER TABLE users ADD COLUMN last_menu_msg_id INTEGER")
+
         cur_kcols = await db.execute("PRAGMA table_info(keys)")
         kcols = {r["name"] for r in await cur_kcols.fetchall()}
         if "acquired_via" not in kcols:
