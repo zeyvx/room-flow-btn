@@ -558,10 +558,10 @@ async def _build_transfer_teachers_view(user: dict[str, Any], key_id: int, page:
     is_restricted = bool(key_row and key_row["access_level"] == "restricted")
 
     if is_restricted:
+        colleagues = [c for c in colleagues if c.get("can_access_restricted")]
         colleagues = sorted(
             colleagues,
             key=lambda c: (
-                0 if c.get("can_access_restricted") else 1,
                 0 if c.get("telegram_id") is not None else 1,
                 int(c.get("held_keys_count") or 0),
                 c["full_name"],
@@ -583,25 +583,40 @@ async def _build_transfer_teachers_view(user: dict[str, Any], key_id: int, page:
     chunk = colleagues[start : start + TEACHERS_PER_PAGE]
 
     lock_note = " 🔒" if is_restricted else ""
+    restricted_rule = (
+        "\n🔒 <i>Спецключ можно передать только коллеге с допуском или сдать администратору.</i>"
+        if is_restricted
+        else ""
+    )
     text = (
         f"🤝 <b>Кому передать ключ</b> <code>{html.escape(key_name)}</code>{lock_note}\n\n"
         "Выберите коллегу из списка.\n"
         "<i>После вашего подтверждения получатель подтвердит приём у себя в боте.</i>"
+        f"{restricted_rule}"
     )
 
     builder = InlineKeyboardBuilder()
     if not chunk:
-        builder.row(
-            InlineKeyboardButton(text="Нет доступных преподавателей", callback_data=NoopCB(tag="nocol").pack())
+        empty_msg = (
+            "Нет коллег с допуском к спецключам"
+            if is_restricted
+            else "Нет доступных преподавателей"
         )
+        builder.row(
+            InlineKeyboardButton(text=empty_msg, callback_data=NoopCB(tag="nocol").pack())
+        )
+        if is_restricted:
+            builder.row(
+                InlineKeyboardButton(
+                    text="↩️ Сдать ключ админу",
+                    callback_data=KeyActionCB(key_id=key_id, action="return_confirm").pack(),
+                )
+            )
     else:
         for c in chunk:
             cnt = int(c.get("held_keys_count") or 0)
             has_tg = c.get("telegram_id") is not None
-            no_access = is_restricted and not c.get("can_access_restricted")
-            if no_access:
-                label = f"🚫 {_short_name(c['full_name'])} · нет допуска"
-            elif not has_tg:
+            if not has_tg:
                 label = f"⚠️ {_short_name(c['full_name'])} · без Telegram"
             elif cnt > 0:
                 label = f"👤 {_short_name(c['full_name'])} · {cnt} кл."
@@ -939,7 +954,7 @@ async def cb_key_action(callback: CallbackQuery, callback_data: KeyActionCB) -> 
 
         if key_row["access_level"] == "restricted" and not user["can_access_restricted"]:
             await callback.answer(
-                f"Нет допуска к спецключу «{key_row['name']}». Обратитесь к администратору.",
+                f"Доступ к спецключу «{key_row['name']}» закрыт.\nСам взять нельзя — попросите администратора выдать ключ.",
                 show_alert=True,
             )
             return

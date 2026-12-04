@@ -352,7 +352,9 @@ async def pickup_key(user_id: int, key_id: int) -> dict[str, Any]:
 
         if key_row["access_level"] == "restricted" and not (user["can_access_restricted"] or user["role"] == "admin"):
             await db.rollback()
-            raise BusinessError(f"Нет прав доступа к ключу «{key_row['name']}». Обратитесь к администратору.")
+            raise BusinessError(
+                f"Нет допуска к спецключу «{key_row['name']}». Попросите администратора выдать этот ключ."
+            )
 
         await db.execute(
             "UPDATE keys SET status = 'issued', current_holder_id = ?, acquired_via = 'pickup', issued_at = ? WHERE id = ?",
@@ -426,7 +428,8 @@ async def request_transfer(from_user_id: int, key_id: int, to_user_id: int) -> d
         if key_row["access_level"] == "restricted" and not (to_user["can_access_restricted"] or to_user["role"] == "admin"):
             await db.rollback()
             raise BusinessError(
-                f"У преподавателя {to_user['full_name']} нет доступа к спецключу «{key_row['name']}»."
+                f"У преподавателя {to_user['full_name']} нет допуска к спецключу «{key_row['name']}». "
+                "Спецключ можно передать только коллеге с допуском или вернуть администратору."
             )
 
         cur_pend = await db.execute(
@@ -504,9 +507,10 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
         await db.execute("BEGIN IMMEDIATE")
         cur_tx = await db.execute(
             """
-            SELECT tr.*, k.name AS key_name, k.current_holder_id, k.status AS key_status,
+            SELECT tr.*, k.name AS key_name, k.access_level AS key_access_level, k.current_holder_id, k.status AS key_status,
                    u_from.full_name AS from_name, u_from.telegram_username AS from_username, u_from.telegram_id AS from_tg_id,
-                   u_to.full_name AS to_name, u_to.telegram_username AS to_username, u_to.telegram_id AS to_tg_id
+                   u_to.full_name AS to_name, u_to.telegram_username AS to_username, u_to.telegram_id AS to_tg_id,
+                   u_to.can_access_restricted AS to_can_restricted, u_to.role AS to_role
             FROM transfer_requests tr
             JOIN keys k ON k.id = tr.key_id
             JOIN users u_from ON u_from.id = tr.from_user_id
@@ -527,6 +531,11 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
             raise BusinessError("Подтвердить или отклонить передачу может только получатель.")
 
         if accept:
+            if tx["key_access_level"] == "restricted" and not (tx["to_can_restricted"] or tx["to_role"] == "admin"):
+                await db.rollback()
+                raise BusinessError(
+                    f"У вас нет допуска к спецключу «{tx['key_name']}». Передачу нельзя принять."
+                )
             if tx["current_holder_id"] != tx["from_user_id"] or tx["key_status"] != "issued":
                 await db.rollback()
                 raise BusinessError("Ключ больше не находится у отправителя.")
@@ -1070,9 +1079,6 @@ async def admin_issue_key(
         if u["role"] != "teacher":
             await db.rollback()
             raise BusinessError("Выдавать ключи можно только преподавателям.")
-        if k["access_level"] == "restricted" and not u["can_access_restricted"]:
-            await db.rollback()
-            raise BusinessError(f"У преподавателя {u['full_name']} нет допуска к спецключу «{k['name']}».")
 
         cur_self = await db.execute(
             "SELECT COUNT(*) AS cnt FROM keys WHERE current_holder_id = ? AND acquired_via = 'pickup'",
@@ -1497,6 +1503,8 @@ async def create_user(
     clean_username = telegram_username.strip().lstrip("@").lower() if telegram_username else None
     if clean_username == "":
         clean_username = None
+    if clean_username is not None and any(ch.isspace() for ch in clean_username):
+        raise BusinessError("Telegram @username не должен содержать пробелы.")
     bind_code = generate_bind_code()
     ts = now_iso()
 
@@ -1506,6 +1514,16 @@ async def create_user(
             cur = await db.execute("SELECT id FROM users WHERE telegram_id = ?", (telegram_id,))
             if await cur.fetchone():
                 raise BusinessError("Пользователь с таким Telegram ID уже существует.")
+        if clean_username is not None:
+            cur_un = await db.execute(
+                "SELECT id, full_name FROM users WHERE LOWER(REPLACE(COALESCE(telegram_username, ''), '@', '')) = ?",
+                (clean_username,),
+            )
+            dup = await cur_un.fetchone()
+            if dup:
+                raise BusinessError(
+                    f"Telegram @username «@{clean_username}» уже занят сотрудником {dup['full_name']}."
+                )
         cur_ins = await db.execute(
             """
             INSERT INTO users (full_name, department, telegram_id, telegram_username, bind_code, role, can_access_restricted, is_active, created_at)
@@ -1549,6 +1567,8 @@ async def update_user(
     clean_username = telegram_username.strip().lstrip("@").lower() if telegram_username else None
     if clean_username == "":
         clean_username = None
+    if clean_username is not None and any(ch.isspace() for ch in clean_username):
+        raise BusinessError("Telegram @username не должен содержать пробелы.")
 
     db = await get_db()
     try:
@@ -1556,6 +1576,16 @@ async def update_user(
             cur = await db.execute("SELECT id FROM users WHERE telegram_id = ? AND id != ?", (telegram_id, user_id))
             if await cur.fetchone():
                 raise BusinessError("Этот Telegram ID уже привязан к другому пользователю.")
+        if clean_username is not None:
+            cur_un = await db.execute(
+                "SELECT id, full_name FROM users WHERE LOWER(REPLACE(COALESCE(telegram_username, ''), '@', '')) = ? AND id != ?",
+                (clean_username, user_id),
+            )
+            dup = await cur_un.fetchone()
+            if dup:
+                raise BusinessError(
+                    f"Telegram @username «@{clean_username}» уже занят сотрудником {dup['full_name']}."
+                )
         await db.execute(
             """
             UPDATE users

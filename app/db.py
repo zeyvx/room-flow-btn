@@ -147,6 +147,18 @@ async def init_db() -> None:
         if "sender_confirmed" not in tcols:
             await db.execute("ALTER TABLE transfer_requests ADD COLUMN sender_confirmed INTEGER NOT NULL DEFAULT 1")
 
+        # Enforce unique non-empty telegram_username when existing data permits
+        try:
+            await db.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique
+                ON users(LOWER(REPLACE(telegram_username, '@', '')))
+                WHERE telegram_username IS NOT NULL AND TRIM(telegram_username) != ''
+                """
+            )
+        except Exception:
+            pass
+
         # Default settings
         default_eod = os.getenv("EOD_REMINDER_TIME", "19:00")
         default_admin_chat = os.getenv("ADMIN_CHAT_ID", "")
