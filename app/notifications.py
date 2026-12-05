@@ -138,7 +138,7 @@ async def send_teacher_dm(
 
     markup = reply_markup or InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🏠 Открыть меню", callback_data="menu:home")]
+            [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")]
         ]
     )
 

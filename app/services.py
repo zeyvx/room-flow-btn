@@ -3,11 +3,13 @@ from __future__ import annotations
 import csv
 import html
 import io
+import re
+from datetime import datetime, timedelta
 from typing import Any
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from app.db import format_elapsed_short, format_short_time, generate_bind_code, get_db, now_iso
+from app.db import LOCAL_TZ, format_elapsed_short, format_short_time, generate_bind_code, get_db, now_iso
 from app.notifications import (
     notify_admin_eod_summary,
     notify_admin_pickup,
@@ -141,7 +143,7 @@ async def get_key_by_id(key_id: int) -> dict[str, Any] | None:
     try:
         cur = await db.execute(
             """
-            SELECT k.*, u.full_name AS holder_name, u.telegram_username AS holder_username
+            SELECT k.*, u.full_name AS holder_name, u.telegram_username AS holder_username, u.telegram_id AS holder_telegram_id
             FROM keys k
             LEFT JOIN users u ON u.id = k.current_holder_id
             WHERE k.id = ?
@@ -174,12 +176,27 @@ async def get_teacher_active_state(user_id: int) -> dict[str, Any]:
                 FROM transfer_requests tr
                 JOIN users u ON u.id = tr.to_user_id
                 WHERE tr.key_id = ? AND tr.from_user_id = ? AND tr.status = 'pending'
+                  AND COALESCE(tr.initiated_by, 'sender') = 'sender'
                 ORDER BY tr.id DESC LIMIT 1
                 """,
                 (k["id"], user_id),
             )
             tx_row = await cur_tx.fetchone()
             k["outgoing_transfer"] = dict(tx_row) if tx_row else None
+
+            cur_ask = await db.execute(
+                """
+                SELECT tr.*, u.full_name AS to_name, u.telegram_username AS to_username
+                FROM transfer_requests tr
+                JOIN users u ON u.id = tr.to_user_id
+                WHERE tr.key_id = ? AND tr.from_user_id = ? AND tr.status = 'pending'
+                  AND tr.initiated_by = 'recipient'
+                ORDER BY tr.id DESC LIMIT 1
+                """,
+                (k["id"], user_id),
+            )
+            ask_row = await cur_ask.fetchone()
+            k["incoming_key_request"] = dict(ask_row) if ask_row else None
 
             cur_ret = await db.execute(
                 """
@@ -200,11 +217,27 @@ async def get_teacher_active_state(user_id: int) -> dict[str, Any]:
             JOIN keys k ON k.id = tr.key_id
             JOIN users u ON u.id = tr.from_user_id
             WHERE tr.to_user_id = ? AND tr.status = 'pending'
+              AND COALESCE(tr.initiated_by, 'sender') = 'sender'
             ORDER BY tr.id DESC
             """,
             (user_id,),
         )
         incoming = [dict(r) for r in await cur_in.fetchall()]
+
+        cur_out_asks = await db.execute(
+            """
+            SELECT tr.*, k.name AS key_name, k.access_level AS key_access_level,
+                   u.full_name AS from_name, u.telegram_username AS from_username
+            FROM transfer_requests tr
+            JOIN keys k ON k.id = tr.key_id
+            JOIN users u ON u.id = tr.from_user_id
+            WHERE tr.to_user_id = ? AND tr.status = 'pending'
+              AND tr.initiated_by = 'recipient'
+            ORDER BY tr.id DESC
+            """,
+            (user_id,),
+        )
+        outgoing_key_requests = [dict(r) for r in await cur_out_asks.fetchall()]
 
         self_picked_keys = [k for k in held_keys if k.get("acquired_via", "pickup") == "pickup"]
         active_key = held_keys[0] if held_keys else None
@@ -218,6 +251,7 @@ async def get_teacher_active_state(user_id: int) -> dict[str, Any]:
             "outgoing_transfer": active_key["outgoing_transfer"] if active_key else None,
             "pending_return": active_key["pending_return"] if active_key else None,
             "incoming_transfers": incoming,
+            "outgoing_key_requests": outgoing_key_requests,
         }
     finally:
         await db.close()
@@ -244,6 +278,16 @@ async def list_keys_with_holders() -> list[dict[str, Any]]:
                     WHERE tr.key_id = k.id AND tr.status = 'pending'
                     ORDER BY tr.id DESC LIMIT 1
                 ) AS pending_transfer_id,
+                (
+                    SELECT tr.initiated_by FROM transfer_requests tr
+                    WHERE tr.key_id = k.id AND tr.status = 'pending'
+                    ORDER BY tr.id DESC LIMIT 1
+                ) AS pending_transfer_initiated_by,
+                (
+                    SELECT tr.to_user_id FROM transfer_requests tr
+                    WHERE tr.key_id = k.id AND tr.status = 'pending'
+                    ORDER BY tr.id DESC LIMIT 1
+                ) AS pending_transfer_to_id,
                 (
                     SELECT u2.full_name FROM transfer_requests tr
                     JOIN users u2 ON u2.id = tr.to_user_id
@@ -481,19 +525,16 @@ async def request_transfer(from_user_id: int, key_id: int, to_user_id: int) -> d
     # Notify recipient B in Telegram with inline Confirm / Decline buttons
     lock_tag = " 🔒" if key_row["access_level"] == "restricted" else ""
     dm_text = (
-        "🤝 <b>Коллега передаёт вам ключ</b>\n\n"
-        f"🔑 <b>Ключ:</b> <code>{html.escape(key_row['name'])}</code>{lock_tag}\n"
-        f"👤 <b>От кого:</b> {html.escape(from_user['full_name'])}\n"
-        f"🕒 <b>Отправлено:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
-        "<i>Заберите физический ключ у коллеги и нажмите «Принять ключ».</i>"
+        f"🤝 <b>Передача ключа {html.escape(key_row['name'])}</b>{lock_tag}\n"
+        f"От: <b>{html.escape(from_user['full_name'])}</b> · <code>{html.escape(format_short_time(ts))}</code>"
     )
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="✅ Принять ключ", callback_data=f"txresp:{tx_id}:accept"),
-                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"txresp:{tx_id}:decline"),
+                InlineKeyboardButton(text="✅ Принять", callback_data=f"txresp:{tx_id}:accept"),
+                InlineKeyboardButton(text="❌ Откл.", callback_data=f"txresp:{tx_id}:decline"),
             ],
-            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+            [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
         ]
     )
     dm_sent = await send_teacher_dm(to_user["telegram_id"], dm_text, reply_markup=markup)
@@ -508,6 +549,117 @@ async def request_transfer(from_user_id: int, key_id: int, to_user_id: int) -> d
         "transfer_id": tx_id,
         "key_name": key_row["name"],
         "to_name": to_user["full_name"],
+        "dm_sent": dm_sent,
+    }
+
+
+async def request_key_from_holder(requester_user_id: int, key_id: int) -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur_req = await db.execute("SELECT * FROM users WHERE id = ?", (requester_user_id,))
+        requester = await cur_req.fetchone()
+        if not requester or not requester["is_active"] or requester["role"] != "teacher":
+            await db.rollback()
+            raise BusinessError("Учётная запись неактивна или не найдена.")
+
+        cur_key = await db.execute("SELECT * FROM keys WHERE id = ?", (key_id,))
+        key_row = await cur_key.fetchone()
+        if not key_row:
+            await db.rollback()
+            raise BusinessError("Ключ не найден.")
+        if key_row["status"] == "available" or key_row["current_holder_id"] is None:
+            await db.rollback()
+            raise BusinessError(f"Ключ «{key_row['name']}» уже свободен — можно взять напрямую.")
+        if key_row["status"] == "pending_return":
+            await db.rollback()
+            raise BusinessError(f"Ключ «{key_row['name']}» уже сдаётся администратору.")
+        if key_row["current_holder_id"] == requester_user_id:
+            await db.rollback()
+            raise BusinessError("Этот ключ уже у вас.")
+        if key_row["access_level"] == "restricted" and not (
+            requester["can_access_restricted"] or requester["role"] == "admin"
+        ):
+            await db.rollback()
+            raise BusinessError(
+                f"Нет допуска к спецключу «{key_row['name']}». Попросите администратора выдать его."
+            )
+
+        holder_id = key_row["current_holder_id"]
+        cur_holder = await db.execute("SELECT * FROM users WHERE id = ?", (holder_id,))
+        holder = await cur_holder.fetchone()
+        if not holder or not holder["is_active"]:
+            await db.rollback()
+            raise BusinessError("Текущий держатель ключа неактивен.")
+        if not holder["telegram_id"]:
+            await db.rollback()
+            raise BusinessError(
+                f"У коллеги {holder['full_name']} не подключён Telegram — нельзя отправить запрос."
+            )
+
+        cur_pend = await db.execute(
+            "SELECT id, to_user_id, initiated_by FROM transfer_requests WHERE key_id = ? AND status = 'pending'",
+            (key_id,),
+        )
+        pend = await cur_pend.fetchone()
+        if pend:
+            await db.rollback()
+            if pend["to_user_id"] == requester_user_id and pend["initiated_by"] == "recipient":
+                raise BusinessError(f"Вы уже попросили «{key_row['name']}» — ждём ответа коллеги.")
+            raise BusinessError("По этому ключу уже есть активный запрос на передачу.")
+
+        cur_ins = await db.execute(
+            """
+            INSERT INTO transfer_requests (key_id, from_user_id, to_user_id, sender_confirmed, initiated_by, status, created_at)
+            VALUES (?, ?, ?, 0, 'recipient', 'pending', ?)
+            """,
+            (key_id, holder_id, requester_user_id, ts),
+        )
+        tx_id = cur_ins.lastrowid
+        await db.execute(
+            """
+            INSERT INTO audit_logs (key_id, key_name_snapshot, actor_user_id, target_user_id, action, details, created_at)
+            VALUES (?, ?, ?, ?, 'transfer_request', ?, ?)
+            """,
+            (
+                key_id,
+                key_row["name"],
+                requester_user_id,
+                holder_id,
+                f"{requester['full_name']} попросил(а) ключ «{key_row['name']}» у {holder['full_name']}",
+                ts,
+            ),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    lock_tag = " 🔒" if key_row["access_level"] == "restricted" else ""
+    dm_text = (
+        f"🙋 <b>Просят ключ {html.escape(key_row['name'])}</b>{lock_tag}\n"
+        f"Коллега: <b>{html.escape(requester['full_name'])}</b> · <code>{html.escape(format_short_time(ts))}</code>"
+    )
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Передать", callback_data=f"txresp:{tx_id}:accept"),
+                InlineKeyboardButton(text="❌ Отказать", callback_data=f"txresp:{tx_id}:decline"),
+            ],
+            [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
+        ]
+    )
+    dm_sent = await send_teacher_dm(holder["telegram_id"], dm_text, reply_markup=markup)
+    await realtime_manager.broadcast_event(
+        "transfer_request",
+        f"Запрос ключа «{key_row['name']}»",
+        f"{requester['full_name']} просит ключ у {holder['full_name']}",
+        key_name=key_row["name"],
+    )
+    return {
+        "transfer_id": tx_id,
+        "key_name": key_row["name"],
+        "holder_name": holder["full_name"],
         "dm_sent": dm_sent,
     }
 
@@ -538,27 +690,41 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
         if tx["status"] != "pending":
             await db.rollback()
             raise BusinessError("Этот запрос на передачу уже обработан.")
-        if tx["to_user_id"] != actor_user_id:
+
+        initiated_by = (tx["initiated_by"] if "initiated_by" in tx.keys() else None) or "sender"
+        expected_actor_id = tx["from_user_id"] if initiated_by == "recipient" else tx["to_user_id"]
+        if expected_actor_id != actor_user_id:
             await db.rollback()
+            if initiated_by == "recipient":
+                raise BusinessError("Подтвердить или отклонить запрос может только текущий держатель ключа.")
             raise BusinessError("Подтвердить или отклонить передачу может только получатель.")
 
         if accept:
             if tx["key_access_level"] == "restricted" and not (tx["to_can_restricted"] or tx["to_role"] == "admin"):
                 await db.rollback()
+                if initiated_by == "recipient":
+                    raise BusinessError(
+                        f"У коллеги {tx['to_name']} нет допуска к спецключу «{tx['key_name']}»."
+                    )
                 raise BusinessError(
                     f"У вас нет допуска к спецключу «{tx['key_name']}». Передачу нельзя принять."
                 )
             if tx["current_holder_id"] != tx["from_user_id"] or tx["key_status"] != "issued":
                 await db.rollback()
-                raise BusinessError("Ключ больше не находится у отправителя.")
+                raise BusinessError("Ключ больше не находится у держателя.")
 
             await db.execute(
                 "UPDATE keys SET current_holder_id = ?, acquired_via = 'transfer', issued_at = ?, pickup_confirmed = 1, pickup_confirmed_at = NULL WHERE id = ?",
-                (actor_user_id, ts, tx["key_id"]),
+                (tx["to_user_id"], ts, tx["key_id"]),
             )
             await db.execute(
-                "UPDATE transfer_requests SET status = 'accepted', resolved_at = ? WHERE id = ?",
+                "UPDATE transfer_requests SET sender_confirmed = 1, status = 'accepted', resolved_at = ? WHERE id = ?",
                 (ts, tx_id),
+            )
+            accept_details = (
+                f"{tx['to_name']} получил(а) ключ «{tx['key_name']}» от {tx['from_name']} (по запросу)"
+                if initiated_by == "recipient"
+                else f"{tx['to_name']} подтвердил(а) получение ключа «{tx['key_name']}» от {tx['from_name']}"
             )
             await db.execute(
                 """
@@ -568,9 +734,9 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
                 (
                     tx["key_id"],
                     tx["key_name"],
-                    actor_user_id,
+                    tx["to_user_id"],
                     tx["from_user_id"],
-                    f"{tx['to_name']} подтвердил(а) получение ключа «{tx['key_name']}» от {tx['from_name']}",
+                    accept_details,
                     ts,
                 ),
             )
@@ -578,6 +744,11 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
             await db.execute(
                 "UPDATE transfer_requests SET status = 'declined', resolved_at = ? WHERE id = ?",
                 (ts, tx_id),
+            )
+            decline_details = (
+                f"{tx['from_name']} отклонил(а) запрос ключа «{tx['key_name']}» от {tx['to_name']}"
+                if initiated_by == "recipient"
+                else f"{tx['to_name']} отклонил(а) передачу ключа «{tx['key_name']}»"
             )
             await db.execute(
                 """
@@ -588,8 +759,8 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
                     tx["key_id"],
                     tx["key_name"],
                     actor_user_id,
-                    tx["from_user_id"],
-                    f"{tx['to_name']} отклонил(а) передачу ключа «{tx['key_name']}»",
+                    tx["to_user_id"] if initiated_by == "recipient" else tx["from_user_id"],
+                    decline_details,
                     ts,
                 ),
             )
@@ -598,23 +769,45 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
         await db.close()
 
     if accept:
-        await send_teacher_dm(
-            tx["from_tg_id"],
-            (
-                "✅ <b>Передача завершена</b>\n\n"
-                f"Коллега <b>{html.escape(tx['to_name'])}</b> подтвердил(а) получение ключа "
-                f"<code>{html.escape(tx['key_name'])}</code>.\n\n"
-                "<i>Ключ больше не числится за вами.</i>"
-            ),
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(text="🔑 Взять ключ", callback_data="kpage:take:free:1"),
-                        InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home"),
+        if initiated_by == "recipient":
+            await send_teacher_dm(
+                tx["to_tg_id"],
+                (
+                    "✅ <b>Ключ передан вам</b>\n"
+                    f"<code>{html.escape(tx['key_name'])}</code> · от <b>{html.escape(tx['from_name'])}</b>"
+                ),
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text="🤝 Передать",
+                                callback_data=f"kact:{tx['key_id']}:transfer_pick",
+                            ),
+                            InlineKeyboardButton(
+                                text="↩️ Сдать",
+                                callback_data=f"kact:{tx['key_id']}:return_confirm",
+                            ),
+                        ],
+                        [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
                     ]
-                ]
-            ),
-        )
+                ),
+            )
+        else:
+            await send_teacher_dm(
+                tx["from_tg_id"],
+                (
+                    "✅ <b>Передача завершена</b>\n"
+                    f"<code>{html.escape(tx['key_name'])}</code> → <b>{html.escape(tx['to_name'])}</b>"
+                ),
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(text="🔑 Взять ключ", callback_data="kpage:take:free:1"),
+                            InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home"),
+                        ]
+                    ]
+                ),
+            )
         await notify_admin_transfer_completed(
             key_name=tx["key_name"],
             from_name=tx["from_name"],
@@ -625,38 +818,65 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
             exclude_chat_ids=[tx["from_tg_id"], tx["to_tg_id"]],
         )
     else:
-        await send_teacher_dm(
-            tx["from_tg_id"],
-            (
-                "❌ <b>Передача отклонена</b>\n\n"
-                f"Коллега <b>{html.escape(tx['to_name'])}</b> отклонил(а) получение ключа "
-                f"<code>{html.escape(tx['key_name'])}</code>.\n\n"
-                "<i>Ключ по-прежнему закреплён за вами. Вы можете передать его другому коллеге или сдать админу.</i>"
-            ),
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="🤝 Передать другому",
-                            callback_data=f"kact:{tx['key_id']}:transfer_pick",
-                        ),
-                        InlineKeyboardButton(
-                            text="↩️ Сдать админу",
-                            callback_data=f"kact:{tx['key_id']}:return_confirm",
-                        ),
-                    ],
-                    [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
-                ]
-            ),
-        )
+        if initiated_by == "recipient":
+            await send_teacher_dm(
+                tx["to_tg_id"],
+                (
+                    "❌ <b>Запрос отклонён</b>\n"
+                    f"<b>{html.escape(tx['from_name'])}</b> оставил(а) <code>{html.escape(tx['key_name'])}</code> у себя."
+                ),
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(text="📋 Где ключи?", callback_data="kpage:browse:busy:1"),
+                            InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home"),
+                        ]
+                    ]
+                ),
+            )
+        else:
+            await send_teacher_dm(
+                tx["from_tg_id"],
+                (
+                    "❌ <b>Передача отклонена</b>\n"
+                    f"<code>{html.escape(tx['key_name'])}</code> остаётся у вас ({html.escape(tx['to_name'])})."
+                ),
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(
+                                text="🤝 Передать",
+                                callback_data=f"kact:{tx['key_id']}:transfer_pick",
+                            ),
+                            InlineKeyboardButton(
+                                text="↩️ Сдать",
+                                callback_data=f"kact:{tx['key_id']}:return_confirm",
+                            ),
+                        ],
+                        [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
+                    ]
+                ),
+            )
 
     await realtime_manager.broadcast_event(
         "transfer_accept" if accept else "transfer_decline",
-        f"{'Передача завершена' if accept else 'Передача отклонена'}: «{tx['key_name']}»",
-        f"{tx['to_name']} {'принял(а)' if accept else 'отклонил(а)'} ключ от {tx['from_name']}",
+        f"{'Передача завершена' if accept else 'Запрос отклонён'}: «{tx['key_name']}»"
+        if initiated_by == "recipient"
+        else f"{'Передача завершена' if accept else 'Передача отклонена'}: «{tx['key_name']}»",
+        (
+            f"{tx['from_name']} {'передал(а) по запросу →' if accept else 'отклонил(а) запрос от'} {tx['to_name']}"
+            if initiated_by == "recipient"
+            else f"{tx['to_name']} {'принял(а)' if accept else 'отклонил(а)'} ключ от {tx['from_name']}"
+        ),
         key_name=tx["key_name"],
     )
-    return {"accepted": accept, "key_name": tx["key_name"]}
+    return {
+        "accepted": accept,
+        "key_name": tx["key_name"],
+        "initiated_by": initiated_by,
+        "from_name": tx["from_name"],
+        "to_name": tx["to_name"],
+    }
 
 
 async def cancel_transfer(tx_id: int, actor_user_id: int) -> dict[str, Any]:
@@ -666,7 +886,9 @@ async def cancel_transfer(tx_id: int, actor_user_id: int) -> dict[str, Any]:
         await db.execute("BEGIN IMMEDIATE")
         cur_tx = await db.execute(
             """
-            SELECT tr.*, k.name AS key_name, u_to.telegram_id AS to_tg_id, u_from.full_name AS from_name
+            SELECT tr.*, k.name AS key_name,
+                   u_to.telegram_id AS to_tg_id, u_to.full_name AS to_name,
+                   u_from.telegram_id AS from_tg_id, u_from.full_name AS from_name
             FROM transfer_requests tr
             JOIN keys k ON k.id = tr.key_id
             JOIN users u_to ON u_to.id = tr.to_user_id
@@ -679,13 +901,21 @@ async def cancel_transfer(tx_id: int, actor_user_id: int) -> dict[str, Any]:
         if not tx or tx["status"] != "pending":
             await db.rollback()
             raise BusinessError("Активный запрос на передачу не найден.")
-        if tx["from_user_id"] != actor_user_id:
+
+        initiated_by = (tx["initiated_by"] if "initiated_by" in tx.keys() else None) or "sender"
+        expected_actor = tx["to_user_id"] if initiated_by == "recipient" else tx["from_user_id"]
+        if expected_actor != actor_user_id:
             await db.rollback()
-            raise BusinessError("Отменить запрос может только отправитель.")
+            raise BusinessError("Отменить запрос может только его инициатор.")
 
         await db.execute(
             "UPDATE transfer_requests SET status = 'cancelled', resolved_at = ? WHERE id = ?",
             (ts, tx_id),
+        )
+        cancel_details = (
+            f"{tx['to_name']} отменил(а) запрос на ключ «{tx['key_name']}»"
+            if initiated_by == "recipient"
+            else f"{tx['from_name']} отменил(а) передачу ключа «{tx['key_name']}»"
         )
         await db.execute(
             """
@@ -696,8 +926,8 @@ async def cancel_transfer(tx_id: int, actor_user_id: int) -> dict[str, Any]:
                 tx["key_id"],
                 tx["key_name"],
                 actor_user_id,
-                tx["to_user_id"],
-                f"{tx['from_name']} отменил(а) передачу ключа «{tx['key_name']}»",
+                tx["from_user_id"] if initiated_by == "recipient" else tx["to_user_id"],
+                cancel_details,
                 ts,
             ),
         )
@@ -705,21 +935,29 @@ async def cancel_transfer(tx_id: int, actor_user_id: int) -> dict[str, Any]:
     finally:
         await db.close()
 
-    await send_teacher_dm(
-        tx["to_tg_id"],
-        (
-            "ℹ️ <b>Передача отменена</b>\n\n"
-            f"Преподаватель <b>{html.escape(tx['from_name'])}</b> отменил(а) передачу ключа "
-            f"<code>{html.escape(tx['key_name'])}</code>."
-        ),
-    )
+    if initiated_by == "recipient":
+        await send_teacher_dm(
+            tx["from_tg_id"],
+            (
+                "ℹ️ <b>Запрос отменён</b>\n"
+                f"<code>{html.escape(tx['key_name'])}</code> — {html.escape(tx['to_name'])}"
+            ),
+        )
+    else:
+        await send_teacher_dm(
+            tx["to_tg_id"],
+            (
+                "ℹ️ <b>Передача отменена</b>\n"
+                f"<code>{html.escape(tx['key_name'])}</code> — {html.escape(tx['from_name'])}"
+            ),
+        )
     await realtime_manager.broadcast_event(
         "transfer_cancel",
-        f"Передача отменена: «{tx['key_name']}»",
-        f"{tx['from_name']} отменил(а) запрос на передачу",
+        f"{'Запрос отменён' if initiated_by == 'recipient' else 'Передача отменена'}: «{tx['key_name']}»",
+        f"{tx['to_name'] if initiated_by == 'recipient' else tx['from_name']} отменил(а) запрос",
         key_name=tx["key_name"],
     )
-    return {"key_name": tx["key_name"]}
+    return {"key_name": tx["key_name"], "initiated_by": initiated_by}
 
 
 async def admin_cancel_transfer(tx_id: int, admin_label: str = "Администратор (веб-панель)") -> dict[str, Any]:
@@ -769,16 +1007,15 @@ async def admin_cancel_transfer(tx_id: int, admin_label: str = "Админист
     await send_teacher_dm(
         tx["from_tg_id"],
         (
-            "ℹ️ <b>Передача отменена администратором</b>\n\n"
-            f"Запрос на передачу ключа <code>{html.escape(tx['key_name'])}</code> "
-            f"(→ {html.escape(tx['to_name'])}) снят в веб-панели."
+            "ℹ️ <b>Передача снята админом</b>\n"
+            f"<code>{html.escape(tx['key_name'])}</code> (→ {html.escape(tx['to_name'])})"
         ),
     )
     await send_teacher_dm(
         tx["to_tg_id"],
         (
-            "ℹ️ <b>Входящая передача отменена</b>\n\n"
-            f"Администратор отменил передачу ключа <code>{html.escape(tx['key_name'])}</code>."
+            "ℹ️ <b>Передача снята админом</b>\n"
+            f"<code>{html.escape(tx['key_name'])}</code>"
         ),
     )
     await realtime_manager.broadcast_event(
@@ -972,17 +1209,16 @@ async def resolve_return(
         confirm_markup = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
-                    InlineKeyboardButton(text="🔑 Взять новый ключ", callback_data="kpage:take:free:1"),
-                    InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home"),
+                    InlineKeyboardButton(text="🔑 Взять ключ", callback_data="kpage:take:free:1"),
+                    InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home"),
                 ]
             ]
         )
         await send_teacher_dm(
             rr["holder_tg_id"],
             (
-                "✅ <b>Возврат ключа подтверждён</b>\n\n"
-                f"Ключ <code>{html.escape(rr['key_name'])}</code> принят администратором и снова доступен.\n"
-                f"🕒 <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
+                "✅ <b>Возврат подтверждён</b>\n"
+                f"<code>{html.escape(rr['key_name'])}</code> · <code>{html.escape(format_short_time(ts))}</code>"
             ),
             reply_markup=confirm_markup,
         )
@@ -991,23 +1227,22 @@ async def resolve_return(
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="↩️ Повторить возврат",
+                        text="↩️ Сдать снова",
                         callback_data=f"kact:{rr['key_id']}:return_confirm",
                     ),
                     InlineKeyboardButton(
-                        text="🤝 Передать коллеге",
+                        text="🤝 Передать",
                         callback_data=f"kact:{rr['key_id']}:transfer_pick",
                     ),
                 ],
-                [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+                [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
             ]
         )
         await send_teacher_dm(
             rr["holder_tg_id"],
             (
-                "❌ <b>Возврат не подтверждён</b>\n\n"
-                f"Администратор отклонил заявку на возврат ключа <code>{html.escape(rr['key_name'])}</code>.\n\n"
-                "<i>Передайте физический ключ на вахту/администратору и отправьте заявку повторно.</i>"
+                "❌ <b>Возврат отклонён</b>\n"
+                f"<code>{html.escape(rr['key_name'])}</code> остаётся за вами. Сдайте ключ и повторите."
             ),
             reply_markup=reject_markup,
         )
@@ -1084,16 +1319,15 @@ async def admin_force_return(
             inline_keyboard=[
                 [
                     InlineKeyboardButton(text="🔑 Взять ключ", callback_data="kpage:take:free:1"),
-                    InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home"),
+                    InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home"),
                 ]
             ]
         )
         await send_teacher_dm(
             k["holder_tg_id"],
             (
-                "✅ <b>Ключ отмечен как возвращённый</b>\n\n"
-                f"Администратор закрыл выдачу ключа <code>{html.escape(k['name'])}</code>.\n"
-                "<i>Ключ снова свободен, при необходимости можно взять другой.</i>"
+                "✅ <b>Ключ закрыт админом</b>\n"
+                f"<code>{html.escape(k['name'])}</code> снова свободен."
             ),
             reply_markup=force_markup,
         )
@@ -1223,25 +1457,22 @@ async def admin_issue_key(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🤝 Передать коллеге",
+                    text="🤝 Передать",
                     callback_data=f"kact:{key_id}:transfer_pick",
                 ),
                 InlineKeyboardButton(
-                    text="↩️ Сдать админу",
+                    text="↩️ Сдать",
                     callback_data=f"kact:{key_id}:return_confirm",
                 ),
             ],
-            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+            [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
         ]
     )
     dm_sent = await send_teacher_dm(
         u["telegram_id"],
         (
-            "🔑 <b>Вам выдан ключ</b>\n\n"
-            f"• <b>Ключ:</b> <code>{html.escape(k['name'])}</code>\n"
-            f"• <b>Выдал(а):</b> {html.escape(admin_label)}\n"
-            f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
-            "<i>Управлять ключом можно прямо кнопками ниже.</i>"
+            f"🔑 <b>Выдан ключ {html.escape(k['name'])}</b>\n"
+            f"Выдал(а): {html.escape(admin_label)} · <code>{html.escape(format_short_time(ts))}</code>"
         ),
         reply_markup=issue_markup,
     )
@@ -1282,18 +1513,16 @@ async def remind_key_holder(key_id: int) -> dict[str, Any]:
             raise BusinessError("Ключ сейчас свободен.")
 
         elapsed = format_elapsed_short(row["issued_at"])
-        elapsed_note = f" · <i>на руках {elapsed}</i>" if elapsed else ""
+        elapsed_note = f" ({elapsed})" if elapsed else ""
         dm_text = (
-            "🔔 <b>Напоминание о ключе</b>\n\n"
-            f"За вами числится ключ <code>{html.escape(row['name'])}</code> "
-            f"(с <code>{html.escape(format_short_time(row['issued_at']))}</code>){elapsed_note}.\n\n"
-            "<i>Сдайте ключ администратору или передайте коллеге кнопками ниже.</i>"
+            f"🔔 <b>Напоминание: {html.escape(row['name'])}</b>\n"
+            f"У вас с <code>{html.escape(format_short_time(row['issued_at']))}</code>{elapsed_note}"
         )
         rem_markup = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="🤝 Передать коллеге",
+                        text="🤝 Передать",
                         callback_data=f"kact:{key_id}:transfer_pick",
                     ),
                     InlineKeyboardButton(
@@ -1301,7 +1530,7 @@ async def remind_key_holder(key_id: int) -> dict[str, Any]:
                         callback_data=f"kact:{key_id}:return_confirm",
                     ),
                 ],
-                [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+                [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
             ]
         )
         dm_sent = await send_teacher_dm(row["holder_tg_id"], dm_text, reply_markup=rem_markup)
@@ -1349,19 +1578,13 @@ async def remind_user_keys(user_id: int) -> dict[str, Any]:
         if not keys:
             raise BusinessError("У этого преподавателя сейчас нет ключей на руках.")
 
-        lines = [
-            "🔔 <b>Напоминание о ключах</b>",
-            "",
-            "За вами сейчас закреплены:",
-        ]
+        lines = ["🔔 <b>Напоминание о ключах</b>"]
         for idx, item in enumerate(keys, start=1):
             elapsed = format_elapsed_short(item["issued_at"])
             elapsed_note = f" ({elapsed})" if elapsed else ""
             lines.append(
-                f"{idx}. <code>{html.escape(item['name'])}</code> — с <code>{html.escape(format_short_time(item['issued_at']))}</code>{elapsed_note}"
+                f"{idx}. <code>{html.escape(item['name'])}</code> · <code>{html.escape(format_short_time(item['issued_at']))}</code>{elapsed_note}"
             )
-        lines.append("")
-        lines.append("<i>Сдайте ключ на вахту или передайте коллеге кнопками ниже.</i>")
 
         if len(keys) == 1 and keys[0]["status"] == "issued":
             only_key = keys[0]
@@ -1369,7 +1592,7 @@ async def remind_user_keys(user_id: int) -> dict[str, Any]:
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
-                            text="🤝 Передать коллеге",
+                            text="🤝 Передать",
                             callback_data=f"kact:{only_key['id']}:transfer_pick",
                         ),
                         InlineKeyboardButton(
@@ -1377,13 +1600,13 @@ async def remind_user_keys(user_id: int) -> dict[str, Any]:
                             callback_data=f"kact:{only_key['id']}:return_confirm",
                         ),
                     ],
-                    [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+                    [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
                 ]
             )
         else:
             user_rem_markup = InlineKeyboardMarkup(
                 inline_keyboard=[
-                    [InlineKeyboardButton(text="🔑 Управлять ключами", callback_data="menu:home")]
+                    [InlineKeyboardButton(text="🔑 Мои ключи", callback_data="menu:home")]
                 ]
             )
 
@@ -1541,28 +1764,21 @@ async def send_eod_reminders(manual: bool = False) -> dict[str, Any]:
         notified_tg_ids: set[int] = set()
         for holder_items in by_holder.values():
             tg_id = holder_items[0]["holder_tg_id"]
-            lines = [
-                "⏰ <b>Вечернее напоминание о ключах</b>",
-                "",
-                "Не забудьте сдать или передать ключи до конца дня:",
-            ]
+            lines = ["⏰ <b>Конец дня — ключи на руках</b>"]
             for idx, item in enumerate(holder_items, start=1):
-                st = "⏳ ждёт подтверждения" if item["status"] == "pending_return" else "🔑 на руках"
+                st = "⏳ возврат" if item["status"] == "pending_return" else "🔑"
                 elapsed = format_elapsed_short(item["issued_at"])
                 elapsed_note = f" ({elapsed})" if elapsed else ""
                 lines.append(
-                    f"{idx}. <code>{html.escape(item['name'])}</code> — {st}, "
-                    f"с <code>{html.escape(format_short_time(item['issued_at']))}</code>{elapsed_note}"
+                    f"{idx}. {st} <code>{html.escape(item['name'])}</code> · <code>{html.escape(format_short_time(item['issued_at']))}</code>{elapsed_note}"
                 )
-            lines.append("")
-            lines.append("<i>Выберите действие прямо кнопками ниже:</i>")
             if len(holder_items) == 1 and holder_items[0]["status"] == "issued":
                 only_k = holder_items[0]
                 eod_markup = InlineKeyboardMarkup(
                     inline_keyboard=[
                         [
                             InlineKeyboardButton(
-                                text="🤝 Передать коллеге",
+                                text="🤝 Передать",
                                 callback_data=f"kact:{only_k['id']}:transfer_pick",
                             ),
                             InlineKeyboardButton(
@@ -1570,13 +1786,13 @@ async def send_eod_reminders(manual: bool = False) -> dict[str, Any]:
                                 callback_data=f"kact:{only_k['id']}:return_confirm",
                             ),
                         ],
-                        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:home")],
+                        [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")],
                     ]
                 )
             else:
                 eod_markup = InlineKeyboardMarkup(
                     inline_keyboard=[
-                        [InlineKeyboardButton(text="🔑 Открыть мои ключи", callback_data="menu:home")]
+                        [InlineKeyboardButton(text="🔑 Мои ключи", callback_data="menu:home")]
                     ]
                 )
             if await send_teacher_dm(tg_id, "\n".join(lines), reply_markup=eod_markup):
@@ -1882,7 +2098,542 @@ async def delete_user(user_id: int) -> dict[str, Any]:
     return {"ok": True, "full_name": deleted_name}
 
 
-async def list_audit_logs(action: str = "", search: str = "", limit: int = 120) -> list[dict[str, Any]]:
+def _format_duration_between(start_iso: str | None, end_iso: str | None = None) -> tuple[int, str]:
+    if not start_iso:
+        return 0, "—"
+    try:
+        dt_start = datetime.strptime(start_iso, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LOCAL_TZ)
+        if end_iso:
+            dt_end = datetime.strptime(end_iso, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LOCAL_TZ)
+        else:
+            dt_end = datetime.now(LOCAL_TZ)
+        secs = max(0, int((dt_end - dt_start).total_seconds()))
+        mins = secs // 60
+        if mins < 1:
+            return secs, "< 1 мин"
+        if mins < 60:
+            return secs, f"{mins} мин"
+        hours, rem_mins = divmod(mins, 60)
+        if hours < 24:
+            return secs, (f"{hours} ч {rem_mins} мин" if rem_mins else f"{hours} ч")
+        days, rem_hours = divmod(hours, 24)
+        return secs, (f"{days} д {rem_hours} ч" if rem_hours else f"{days} д")
+    except ValueError:
+        return 0, "—"
+
+
+def _infer_place_from_text(text: str) -> tuple[str, str]:
+    low = (text or "").lower()
+    if "вахт" in low or "охран" in low:
+        return "guard", RETURN_PLACE_LABELS["guard"]
+    if "ключниц" in low:
+        return "keybox", RETURN_PLACE_LABELS["keybox"]
+    return "admin", RETURN_PLACE_LABELS["admin"]
+
+
+def _extract_name_after_arrow(details: str) -> str:
+    if "→" in details:
+        return details.split("→", 1)[1].strip()
+    return ""
+
+
+def _extract_pickup_name(details: str) -> str:
+    m = re.match(r"^(.*?)\s+взял\(а\)\s+ключ", details or "")
+    return m.group(1).strip() if m else ""
+
+
+def _extract_transfer_names(details: str) -> tuple[str, str]:
+    m = re.match(
+        r"^(.*?)\s+(?:подтвердил\(а\)\s+получение|получил\(а\))\s+ключа\s+«.*?»\s+от\s+(.*?)(?:\s*\(по запросу\))?$",
+        details or "",
+    )
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return "", ""
+
+
+def _extract_ask_names(details: str) -> tuple[str, str]:
+    m = re.match(r"^(.*?)\s+попросил\(а\)\s+ключ\s+«.*?»\s+у\s+(.*)$", details or "")
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return "", ""
+
+
+def _extract_return_name(details: str) -> str:
+    m = re.match(r"^(.*?)\s+(?:запросил\(а\)\s+возврат|сдал\(а\))\s+ключа", details or "")
+    return m.group(1).strip() if m else ""
+
+
+def _extract_confirm_holder(details: str) -> str:
+    m = re.search(r"от\s+(.+)$", details or "")
+    return m.group(1).strip() if m else ""
+
+
+def _extract_force_holder(details: str) -> str:
+    m = re.search(r"»\s*\(([^)]+)\)$", details or "")
+    return m.group(1).strip() if m else ""
+
+
+def _matches_period(iso_ts: str | None, period: str) -> bool:
+    p = (period or "").strip().lower()
+    if not p or p == "all":
+        return True
+    if not iso_ts:
+        return False
+    try:
+        dt = datetime.strptime(iso_ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=LOCAL_TZ)
+    except ValueError:
+        return True
+    today = datetime.now(LOCAL_TZ).date()
+    d = dt.date()
+    if p == "today":
+        return d == today
+    if p == "yesterday":
+        return d == (today - timedelta(days=1))
+    if p == "7d":
+        return d >= (today - timedelta(days=6))
+    return True
+
+
+async def list_audit_cycles(
+    search: str = "",
+    status_filter: str = "",
+    person_filter: str = "",
+    key_filter: str = "",
+    period: str = "",
+    limit: int = 150,
+) -> list[dict[str, Any]]:
+    db = await get_db()
+    try:
+        cur_logs = await db.execute(
+            """
+            SELECT al.*,
+                   u_actor.full_name AS actor_name,
+                   u_actor.department AS actor_dept,
+                   u_target.full_name AS target_name,
+                   u_target.department AS target_dept,
+                   k.access_level AS key_access_level
+            FROM audit_logs al
+            LEFT JOIN users u_actor ON u_actor.id = al.actor_user_id
+            LEFT JOIN users u_target ON u_target.id = al.target_user_id
+            LEFT JOIN keys k ON k.id = al.key_id
+            WHERE al.key_id IS NOT NULL OR TRIM(al.key_name_snapshot) != ''
+            ORDER BY al.id ASC
+            """
+        )
+        logs = [dict(r) for r in await cur_logs.fetchall()]
+
+        cur_keys = await db.execute(
+            """
+            SELECT k.*, u.full_name AS holder_name
+            FROM keys k
+            LEFT JOIN users u ON u.id = k.current_holder_id
+            """
+        )
+        keys_by_id: dict[int, dict[str, Any]] = {}
+        keys_by_name: dict[str, dict[str, Any]] = {}
+        for r in await cur_keys.fetchall():
+            d = dict(r)
+            keys_by_id[d["id"]] = d
+            keys_by_name[d["name"]] = d
+
+        cur_rr = await db.execute(
+            """
+            SELECT rr.*, u.full_name AS holder_name
+            FROM return_requests rr
+            LEFT JOIN users u ON u.id = rr.user_id
+            ORDER BY rr.id ASC
+            """
+        )
+        rr_by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        for r in await cur_rr.fetchall():
+            d = dict(r)
+            rr_by_key.setdefault(("id", d["key_id"]), []).append(d)
+    finally:
+        await db.close()
+
+    def _find_return_place(key_id: int | None, at_iso: str, hint_details: str) -> tuple[str, str]:
+        if key_id is not None:
+            candidates = rr_by_key.get(("id", key_id), [])
+            best = None
+            for rr in candidates:
+                if rr.get("created_at") == at_iso or rr.get("resolved_at") == at_iso:
+                    best = rr
+                    break
+            if best:
+                place = best.get("return_place") or "admin"
+                return place, return_place_label(place)
+        return _infer_place_from_text(hint_details)
+
+    cycles: list[dict[str, Any]] = []
+    open_by_key: dict[str, dict[str, Any]] = {}
+    last_closed_by_key: dict[str, dict[str, Any]] = {}
+
+    def _key_bucket(log_row: dict[str, Any]) -> str:
+        if log_row.get("key_id") is not None:
+            return f"id:{log_row['key_id']}"
+        return f"name:{log_row.get('key_name_snapshot') or ''}"
+
+    def _start_cycle(
+        log_row: dict[str, Any],
+        taken_by: str,
+        taken_via: str,
+        pickup_confirmed: bool,
+        pickup_confirmed_at: str | None,
+    ) -> dict[str, Any]:
+        bucket = _key_bucket(log_row)
+        k_live = keys_by_id.get(log_row.get("key_id")) or keys_by_name.get(log_row.get("key_name_snapshot") or "")
+        access_level = log_row.get("key_access_level") or (k_live.get("access_level") if k_live else "standard")
+        via_labels = {
+            "pickup": "Взял сам в боте",
+            "admin_issue": "Выдал админ",
+            "transfer": "По передаче",
+        }
+        cycle = {
+            "cycle_id": f"c-{log_row['id']}",
+            "key_id": log_row.get("key_id"),
+            "key_name": log_row.get("key_name_snapshot") or (k_live["name"] if k_live else "—"),
+            "access_level": access_level or "standard",
+            "status": "active",
+            "taken_by": taken_by or "Преподаватель",
+            "taken_at": log_row["created_at"],
+            "taken_via": taken_via,
+            "taken_via_label": via_labels.get(taken_via, "Выдача"),
+            "pickup_confirmed": pickup_confirmed,
+            "pickup_confirmed_at": pickup_confirmed_at,
+            "transfers": [],
+            "pending_transfer_to": None,
+            "pending_transfer_kind": None,
+            "pending_return_id": None,
+            "unverified_return_id": None,
+            "current_holder": taken_by or "Преподаватель",
+            "returned_by": None,
+            "returned_at": None,
+            "return_requested_at": None,
+            "return_place": None,
+            "return_place_label": None,
+            "verified_by_admin": False,
+            "verified_at": None,
+            "last_activity_at": log_row["created_at"],
+            "events": [
+                {
+                    "action": log_row["action"],
+                    "at": log_row["created_at"],
+                    "details": log_row["details"],
+                }
+            ],
+        }
+        open_by_key[bucket] = cycle
+        cycles.append(cycle)
+        return cycle
+
+    for log_row in logs:
+        act = log_row["action"]
+        bucket = _key_bucket(log_row)
+        key_name = log_row.get("key_name_snapshot") or ""
+        if not key_name and log_row.get("key_id") is None:
+            continue
+
+        if act == "pickup":
+            prev_open = open_by_key.get(bucket)
+            if prev_open:
+                prev_open["status"] = "force_returned"
+                prev_open["returned_by"] = prev_open["current_holder"]
+                prev_open["returned_at"] = log_row["created_at"]
+                prev_open["return_place"] = "admin"
+                prev_open["return_place_label"] = "Переоткрыт новой выдачей"
+                last_closed_by_key[bucket] = prev_open
+            actor = log_row.get("actor_name") or _extract_pickup_name(log_row["details"]) or "Преподаватель"
+            _start_cycle(log_row, taken_by=actor, taken_via="pickup", pickup_confirmed=False, pickup_confirmed_at=None)
+
+        elif act == "admin_issue":
+            prev_open = open_by_key.get(bucket)
+            if prev_open:
+                prev_open["status"] = "force_returned"
+                prev_open["returned_by"] = prev_open["current_holder"]
+                prev_open["returned_at"] = log_row["created_at"]
+                prev_open["return_place"] = "admin"
+                prev_open["return_place_label"] = "Переоткрыт выдачей"
+                last_closed_by_key[bucket] = prev_open
+            target = log_row.get("target_name") or _extract_name_after_arrow(log_row["details"]) or "Преподаватель"
+            _start_cycle(
+                log_row,
+                taken_by=target,
+                taken_via="admin_issue",
+                pickup_confirmed=True,
+                pickup_confirmed_at=log_row["created_at"],
+            )
+
+        elif act == "pickup_confirm":
+            c = open_by_key.get(bucket)
+            if c:
+                c["pickup_confirmed"] = True
+                c["pickup_confirmed_at"] = log_row["created_at"]
+                c["last_activity_at"] = log_row["created_at"]
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+
+        elif act == "transfer_request":
+            c = open_by_key.get(bucket)
+            is_ask = "попросил(а) ключ" in (log_row["details"] or "")
+            if is_ask:
+                req_fb, hold_fb = _extract_ask_names(log_row["details"])
+                req_name = log_row.get("actor_name") or req_fb
+                hold_name = log_row.get("target_name") or hold_fb or "Преподаватель"
+                if not c:
+                    c = _start_cycle(log_row, taken_by=hold_name, taken_via="pickup", pickup_confirmed=True, pickup_confirmed_at=None)
+                else:
+                    c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+                c["pending_transfer_to"] = req_name or None
+                c["pending_transfer_kind"] = "ask"
+            else:
+                if not c:
+                    from_name = log_row.get("actor_name") or "Преподаватель"
+                    c = _start_cycle(log_row, taken_by=from_name, taken_via="pickup", pickup_confirmed=True, pickup_confirmed_at=None)
+                else:
+                    c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+                to_name = log_row.get("target_name") or _extract_name_after_arrow(log_row["details"])
+                c["pending_transfer_to"] = to_name or None
+                c["pending_transfer_kind"] = "offer"
+            c["last_activity_at"] = log_row["created_at"]
+
+        elif act in ("transfer_decline", "transfer_cancel"):
+            c = open_by_key.get(bucket)
+            if c:
+                c["pending_transfer_to"] = None
+                c["pending_transfer_kind"] = None
+                c["last_activity_at"] = log_row["created_at"]
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+
+        elif act == "transfer_accept":
+            to_fb, from_fb = _extract_transfer_names(log_row["details"])
+            to_name = log_row.get("actor_name") or to_fb or "Коллега"
+            from_name = log_row.get("target_name") or from_fb or "Преподаватель"
+            c = open_by_key.get(bucket)
+            if not c:
+                c = _start_cycle(log_row, taken_by=from_name, taken_via="pickup", pickup_confirmed=True, pickup_confirmed_at=None)
+            else:
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+            c["transfers"].append(
+                {
+                    "from_name": from_name,
+                    "to_name": to_name,
+                    "at": log_row["created_at"],
+                }
+            )
+            c["pending_transfer_to"] = None
+            c["pending_transfer_kind"] = None
+            c["current_holder"] = to_name
+            c["last_activity_at"] = log_row["created_at"]
+
+        elif act == "return_request":
+            actor = log_row.get("actor_name") or _extract_return_name(log_row["details"]) or "Преподаватель"
+            place_code, place_lbl = _find_return_place(log_row.get("key_id"), log_row["created_at"], log_row["details"])
+            c = open_by_key.get(bucket)
+            if not c:
+                c = _start_cycle(log_row, taken_by=actor, taken_via="pickup", pickup_confirmed=True, pickup_confirmed_at=None)
+            else:
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+            c["status"] = "pending_return"
+            c["return_requested_at"] = log_row["created_at"]
+            c["return_place"] = place_code
+            c["return_place_label"] = place_lbl
+            c["current_holder"] = actor
+            c["last_activity_at"] = log_row["created_at"]
+
+        elif act == "return_reject":
+            c = open_by_key.get(bucket)
+            if c:
+                c["status"] = "active"
+                c["return_requested_at"] = None
+                c["last_activity_at"] = log_row["created_at"]
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+
+        elif act == "return_self":
+            actor = log_row.get("actor_name") or _extract_return_name(log_row["details"]) or "Преподаватель"
+            place_code, place_lbl = _find_return_place(log_row.get("key_id"), log_row["created_at"], log_row["details"])
+            c = open_by_key.get(bucket)
+            if not c:
+                c = _start_cycle(log_row, taken_by=actor, taken_via="pickup", pickup_confirmed=True, pickup_confirmed_at=None)
+            else:
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+            c["status"] = "returned_self"
+            c["returned_by"] = actor
+            c["returned_at"] = log_row["created_at"]
+            c["return_place"] = place_code
+            c["return_place_label"] = place_lbl
+            c["last_activity_at"] = log_row["created_at"]
+            open_by_key.pop(bucket, None)
+            last_closed_by_key[bucket] = c
+
+        elif act == "return_confirm":
+            is_post_self_verify = "проверил(а) ключ" in (log_row["details"] or "")
+            c = open_by_key.get(bucket)
+            if c and not is_post_self_verify:
+                holder = log_row.get("target_name") or _extract_confirm_holder(log_row["details"]) or c["current_holder"]
+                place_code = c.get("return_place")
+                place_lbl = c.get("return_place_label")
+                if not place_code:
+                    place_code, place_lbl = _find_return_place(log_row.get("key_id"), log_row["created_at"], log_row["details"])
+                c["status"] = "returned"
+                c["returned_by"] = holder
+                c["returned_at"] = log_row["created_at"]
+                c["return_place"] = place_code
+                c["return_place_label"] = place_lbl
+                c["verified_by_admin"] = True
+                c["verified_at"] = log_row["created_at"]
+                c["last_activity_at"] = log_row["created_at"]
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+                open_by_key.pop(bucket, None)
+                last_closed_by_key[bucket] = c
+            else:
+                prev = last_closed_by_key.get(bucket)
+                if prev:
+                    prev["verified_by_admin"] = True
+                    prev["verified_at"] = log_row["created_at"]
+                    prev["last_activity_at"] = log_row["created_at"]
+                    prev["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+
+        elif act == "admin_force_return":
+            holder = log_row.get("target_name") or _extract_force_holder(log_row["details"])
+            c = open_by_key.get(bucket)
+            if not c:
+                c = _start_cycle(
+                    log_row,
+                    taken_by=holder or "Преподаватель",
+                    taken_via="pickup",
+                    pickup_confirmed=True,
+                    pickup_confirmed_at=None,
+                )
+            else:
+                c["events"].append({"action": act, "at": log_row["created_at"], "details": log_row["details"]})
+            c["status"] = "force_returned"
+            c["returned_by"] = holder or c["current_holder"]
+            c["returned_at"] = log_row["created_at"]
+            c["return_place"] = "admin"
+            c["return_place_label"] = "Закрыто админом"
+            c["verified_by_admin"] = True
+            c["verified_at"] = log_row["created_at"]
+            c["last_activity_at"] = log_row["created_at"]
+            open_by_key.pop(bucket, None)
+            last_closed_by_key[bucket] = c
+
+    status_labels = {
+        "active": "На руках",
+        "pending_return": "На возврате",
+        "returned": "Сдан и подтверждён",
+        "returned_self": "Сдан (свободный)",
+        "force_returned": "Закрыт админом",
+    }
+
+    for c in cycles:
+        k_live = keys_by_id.get(c["key_id"]) if c["key_id"] is not None else keys_by_name.get(c["key_name"])
+        if c["status"] in ("active", "pending_return") and k_live and c is open_by_key.get(
+            f"id:{k_live['id']}" if c["key_id"] is not None else f"name:{c['key_name']}"
+        ):
+            c["pickup_confirmed"] = bool(k_live.get("pickup_confirmed", 1))
+            if k_live.get("pickup_confirmed_at"):
+                c["pickup_confirmed_at"] = k_live["pickup_confirmed_at"]
+
+        if c["status"] == "pending_return" and c["key_id"] is not None:
+            for rr in reversed(rr_by_key.get(("id", c["key_id"]), [])):
+                if rr.get("status") == "pending" and rr.get("created_at") == c.get("return_requested_at"):
+                    c["pending_return_id"] = rr["id"]
+                    break
+        elif c["status"] == "returned_self" and not c["verified_by_admin"] and c["key_id"] is not None:
+            for rr in reversed(rr_by_key.get(("id", c["key_id"]), [])):
+                if rr.get("status") == "confirmed" and not rr.get("verified_by_admin") and (
+                    rr.get("resolved_at") == c.get("returned_at") or rr.get("created_at") == c.get("returned_at")
+                ):
+                    c["unverified_return_id"] = rr["id"]
+                    break
+
+        transfers = c["transfers"]
+        c["transfer_count"] = len(transfers)
+        if transfers:
+            c["last_transfer_from"] = transfers[-1]["from_name"]
+            c["last_transfer_to"] = transfers[-1]["to_name"]
+            c["last_transfer_at"] = transfers[-1]["at"]
+        else:
+            c["last_transfer_from"] = None
+            c["last_transfer_to"] = None
+            c["last_transfer_at"] = None
+
+        dur_secs, dur_lbl = _format_duration_between(c["taken_at"], c["returned_at"])
+        c["duration_seconds"] = dur_secs
+        c["duration_label"] = dur_lbl
+        c["status_label"] = status_labels.get(c["status"], c["status"])
+
+        parts: list[str] = []
+        for candidate in [c["taken_by"], c["current_holder"], c["returned_by"], c["pending_transfer_to"]]:
+            if candidate and candidate not in parts:
+                parts.append(candidate)
+        for tx in transfers:
+            for p in (tx.get("from_name"), tx.get("to_name")):
+                if p and p not in parts:
+                    parts.append(p)
+        c["participants"] = parts
+
+    # Order newest first (active/recent at top by taken_at/cycle order)
+    cycles.reverse()
+
+    q = search.strip().lower()
+    pf = person_filter.strip().lower()
+    kf = key_filter.strip().lower()
+    sf = status_filter.strip().lower()
+    per = period.strip().lower()
+
+    result: list[dict[str, Any]] = []
+    for c in cycles:
+        if per and not (_matches_period(c["taken_at"], per) or _matches_period(c["last_activity_at"], per)):
+            continue
+        if sf == "active" and c["status"] not in ("active", "pending_return"):
+            continue
+        elif sf == "transferred" and c["transfer_count"] == 0:
+            continue
+        elif sf == "returned" and c["status"] not in ("returned", "returned_self", "force_returned"):
+            continue
+        elif sf == "attention" and not (
+            c["status"] == "pending_return"
+            or (c["status"] == "returned_self" and not c["verified_by_admin"])
+            or (c["status"] == "active" and not c["pickup_confirmed"])
+        ):
+            continue
+        elif sf in ("pending_return", "returned_self", "force_returned") and c["status"] != sf:
+            continue
+
+        if kf and c["key_name"].lower() != kf:
+            continue
+
+        if pf and not any(pf == p.lower() for p in c["participants"]):
+            continue
+
+        if q:
+            haystack_parts = [
+                c["key_name"],
+                c["taken_by"],
+                c["returned_by"] or "",
+                c["current_holder"] or "",
+                c["return_place_label"] or "",
+                " ".join(f"{t['from_name']} {t['to_name']}" for t in c["transfers"]),
+            ]
+            if not any(q in h.lower() for h in haystack_parts if h):
+                continue
+
+        result.append(c)
+        if len(result) >= limit:
+            break
+
+    return result
+
+
+async def list_audit_logs(
+    action: str = "",
+    search: str = "",
+    person: str = "",
+    key_name: str = "",
+    period: str = "",
+    limit: int = 120,
+) -> list[dict[str, Any]]:
     db = await get_db()
     try:
         clauses = ["1=1"]
@@ -1890,11 +2641,21 @@ async def list_audit_logs(action: str = "", search: str = "", limit: int = 120) 
         if action:
             clauses.append("al.action = ?")
             params.append(action)
+        if key_name:
+            clauses.append("LOWER(al.key_name_snapshot) = LOWER(?)")
+            params.append(key_name)
+        if person:
+            p_like = f"%{person.lower()}%"
+            clauses.append(
+                "(LOWER(COALESCE(u_actor.full_name, '')) = LOWER(?) OR LOWER(COALESCE(u_target.full_name, '')) = LOWER(?) OR LOWER(al.details) LIKE ?)"
+            )
+            params.extend([person, person, p_like])
         if search:
             clauses.append("(LOWER(al.key_name_snapshot) LIKE ? OR LOWER(al.details) LIKE ?)")
             q = f"%{search.lower()}%"
             params.extend([q, q])
-        params.append(limit)
+        fetch_limit = max(limit, 1000) if (period and period != "all") else limit
+        params.append(fetch_limit)
         sql = f"""
             SELECT al.*,
                    u_actor.full_name AS actor_name,
@@ -1907,25 +2668,85 @@ async def list_audit_logs(action: str = "", search: str = "", limit: int = 120) 
             LIMIT ?
         """
         cur = await db.execute(sql, params)
-        return [dict(r) for r in await cur.fetchall()]
+        rows = [dict(r) for r in await cur.fetchall()]
+        if period and period != "all":
+            rows = [r for r in rows if _matches_period(r.get("created_at"), period)]
+        return rows[:limit]
     finally:
         await db.close()
 
 
-async def export_audit_csv() -> str:
-    rows = await list_audit_logs(limit=1000)
+async def export_audit_csv(
+    mode: str = "cycles",
+    search: str = "",
+    status_filter: str = "",
+    person_filter: str = "",
+    key_filter: str = "",
+    period: str = "",
+    action: str = "",
+) -> str:
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["ID", "Время", "Операция", "Ключ", "Инициатор", "Получатель", "Описание"])
-    for r in rows:
+    if mode == "events":
+        rows = await list_audit_logs(
+            action=action,
+            search=search,
+            person=person_filter,
+            key_name=key_filter,
+            period=period,
+            limit=1000,
+        )
+        writer.writerow(["ID", "Время", "Операция", "Ключ", "Инициатор", "Получатель", "Описание"])
+        for r in rows:
+            writer.writerow([
+                r["id"],
+                r["created_at"],
+                r["action"],
+                r["key_name_snapshot"],
+                r.get("actor_name") or "",
+                r.get("target_name") or "",
+                r["details"],
+            ])
+        return output.getvalue()
+
+    cycles = await list_audit_cycles(
+        search=search,
+        status_filter=status_filter,
+        person_filter=person_filter,
+        key_filter=key_filter,
+        period=period,
+        limit=1000,
+    )
+    writer.writerow([
+        "№",
+        "Ключ",
+        "Статус",
+        "Кто взял",
+        "Способ взятия",
+        "Время взятия",
+        "Кому передал",
+        "Время передачи",
+        "Кто сдал",
+        "Время сдачи",
+        "Место возврата",
+        "Длительность",
+    ])
+    for idx, c in enumerate(cycles, start=1):
+        tx_people = "; ".join(f"{t['from_name']} → {t['to_name']}" for t in c["transfers"])
+        tx_times = "; ".join(t["at"] for t in c["transfers"])
         writer.writerow([
-            r["id"],
-            r["created_at"],
-            r["action"],
-            r["key_name_snapshot"],
-            r.get("actor_name") or "",
-            r.get("target_name") or "",
-            r["details"],
+            idx,
+            c["key_name"],
+            c["status_label"],
+            c["taken_by"],
+            c["taken_via_label"],
+            c["taken_at"],
+            tx_people or "—",
+            tx_times or "—",
+            c["returned_by"] or ("На руках: " + (c["current_holder"] or "—")),
+            c["returned_at"] or "—",
+            c["return_place_label"] or "—",
+            c["duration_label"],
         ])
     return output.getvalue()
 

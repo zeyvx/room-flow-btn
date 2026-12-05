@@ -189,8 +189,8 @@
               <div class="section-title-group">
                 <span class="section-icon-badge tone-amber" data-icon="arrow-left-right"></span>
                 <div>
-                  <h2 class="section-title">Активные передачи между преподавателями</h2>
-                  <p class="section-desc">Передача подтверждена отправителем и ожидает нажатия «Подтвердить получение» у получателя в Telegram.</p>
+                  <h2 class="section-title">Активные передачи и запросы ключей</h2>
+                  <p class="section-desc">Передачи и запросы между преподавателями, ожидающие подтверждения в Telegram.</p>
                 </div>
               </div>
             </div>
@@ -198,9 +198,9 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Ключ</th>
-                    <th>От кого</th>
-                    <th>Кому</th>
+                    <th>Ключ и тип</th>
+                    <th>Держатель</th>
+                    <th>Получатель</th>
                     <th>Отправлено</th>
                     <th class="col-right">Контроль</th>
                   </tr>
@@ -356,21 +356,47 @@
 
         <!-- Tab 3: Audit & Reports -->
         <section id="tab-audit" class="tab-panel hidden">
+          <div class="kpi-strip" id="audit-kpi-strip"></div>
+
           <div class="section-block">
             <div class="section-header">
               <div class="section-title-group">
                 <span class="section-icon-badge tone-amber" data-icon="history"></span>
                 <div>
-                  <h2 class="section-title">История операций и отчётность</h2>
-                  <p class="section-desc">Полная фиксация выдач, передач, возвратов, кадровых изменений и уведомлений.</p>
+                  <h2 class="section-title">История выдачи и отчётность</h2>
+                  <p class="section-desc">Полный путь каждого ключа: кто взял, кому передавал, кто сдал и точное время всех этапов.</p>
                 </div>
               </div>
               <div class="toolbar-controls">
+                <div class="segmented" role="tablist" aria-label="Режим истории">
+                  <button type="button" class="seg-btn active" data-audit-mode="cycles">Цепочки по ключам</button>
+                  <button type="button" class="seg-btn" data-audit-mode="events">Лента событий</button>
+                </div>
+                <div class="segmented" role="tablist" aria-label="Период истории">
+                  <button type="button" class="seg-btn active" data-audit-period="">Всё время</button>
+                  <button type="button" class="seg-btn" data-audit-period="today">Сегодня</button>
+                  <button type="button" class="seg-btn" data-audit-period="7d">7 дней</button>
+                </div>
                 <div class="search-wrap">
                   <span class="search-icon" data-icon="search"></span>
-                  <input id="audit-search" type="search" class="input input-sm input-search" placeholder="Фильтр по ключу или деталям..." />
+                  <input id="audit-search" type="search" class="input input-sm input-search" placeholder="Ключ, ФИО или место..." />
                 </div>
-                <select id="audit-action-filter" class="input input-sm">
+                <select id="audit-person-filter" class="input input-sm input-select-compact" aria-label="Фильтр по сотруднику">
+                  <option value="">Все сотрудники</option>
+                </select>
+                <select id="audit-key-filter" class="input input-sm input-select-compact" aria-label="Фильтр по ключу">
+                  <option value="">Все ключи</option>
+                </select>
+                <select id="audit-cycle-filter" class="input input-sm input-select-compact" aria-label="Фильтр по статусу цикла">
+                  <option value="">Все цепочки</option>
+                  <option value="active">Сейчас на руках</option>
+                  <option value="attention">Требуют внимания</option>
+                  <option value="transferred">С передачей коллегам</option>
+                  <option value="pending_return">Ожидают возврата</option>
+                  <option value="returned">Завершённые сдачи</option>
+                  <option value="force_returned">Закрыты админом</option>
+                </select>
+                <select id="audit-action-filter" class="input input-sm hidden" aria-label="Фильтр по типу события">
                   <option value="">Все операции</option>
                   <option value="pickup">Взятие в боте</option>
                   <option value="pickup_confirm">Взятие отмечено</option>
@@ -387,13 +413,35 @@
                   <option value="reminder">Напоминания</option>
                   <option value="user_deleted">Удаление сотрудника</option>
                 </select>
+                <button type="button" id="audit-expand-all-btn" class="btn btn-secondary btn-sm">
+                  <span class="btn-icon" data-icon="chevron-down"></span>
+                  <span>Развернуть все</span>
+                </button>
                 <button type="button" id="download-csv-btn" class="btn btn-secondary">
                   <span class="btn-icon" data-icon="download"></span>
                   <span>Скачать CSV</span>
                 </button>
               </div>
             </div>
-            <div class="table-wrap">
+
+            <div id="audit-active-chips" class="filter-chips-bar hidden"></div>
+
+            <div id="audit-cycles-wrap" class="table-wrap">
+              <table class="data-table audit-cycles-table">
+                <thead>
+                  <tr>
+                    <th>Ключ и статус</th>
+                    <th>Кто взял и время</th>
+                    <th>Передачи коллегам</th>
+                    <th>Кто сдал и время</th>
+                    <th class="col-right">Маршрут</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-cycles-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="audit-events-wrap" class="table-wrap hidden">
               <table class="data-table">
                 <thead>
                   <tr>
@@ -406,8 +454,11 @@
                 <tbody id="audit-tbody"></tbody>
               </table>
             </div>
-            <div id="audit-empty" class="empty-state hidden">
-              <p>Операции по заданному фильтру отсутствуют.</p>
+
+            <div id="audit-empty" class="empty-state empty-rich hidden">
+              <span class="empty-badge" data-icon="history"></span>
+              <p id="audit-empty-text">История операций пока пуста — здесь появятся все выдачи, передачи и возвраты ключей.</p>
+              <button type="button" id="audit-reset-btn" class="btn btn-secondary btn-sm hidden">Сбросить фильтры</button>
             </div>
           </div>
         </section>

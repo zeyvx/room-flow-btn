@@ -43,6 +43,7 @@ from app.services import (
     export_audit_csv,
     get_settings_dict,
     list_admin_notifications,
+    list_audit_cycles,
     list_audit_logs,
     list_keys_with_holders,
     list_pending_returns,
@@ -244,7 +245,8 @@ async def dashboard(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str
     pending_returns = await list_pending_returns()
     unverified_returns = await list_unverified_returns()
     pending_transfers = await list_pending_transfers()
-    audit_logs = await list_audit_logs(limit=60)
+    audit_logs = await list_audit_logs(limit=120)
+    audit_cycles = await list_audit_cycles(limit=150)
     notifications = await list_admin_notifications(limit=30)
     settings = await get_settings_dict()
 
@@ -255,6 +257,7 @@ async def dashboard(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str
         "unverified_returns": unverified_returns,
         "pending_transfers": pending_transfers,
         "audit_logs": audit_logs,
+        "audit_cycles": audit_cycles,
         "notifications": notifications,
         "settings": settings,
         "bot": _bot_status,
@@ -403,19 +406,66 @@ async def api_delete_user(user_id: int, _admin: dict[str, Any] = Depends(require
 async def api_audit(
     action: str = Query(default=""),
     search: str = Query(default=""),
+    person: str = Query(default=""),
+    key: str = Query(default=""),
+    period: str = Query(default=""),
     _admin: dict[str, Any] = Depends(require_admin),
 ) -> list[dict[str, Any]]:
-    return await list_audit_logs(action=action, search=search, limit=200)
+    return await list_audit_logs(
+        action=action,
+        search=search,
+        person=person,
+        key_name=key,
+        period=period,
+        limit=200,
+    )
+
+
+@app.get("/api/audit/cycles")
+async def api_audit_cycles(
+    search: str = Query(default=""),
+    status: str = Query(default=""),
+    person: str = Query(default=""),
+    key: str = Query(default=""),
+    period: str = Query(default=""),
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> list[dict[str, Any]]:
+    return await list_audit_cycles(
+        search=search,
+        status_filter=status,
+        person_filter=person,
+        key_filter=key,
+        period=period,
+        limit=200,
+    )
 
 
 @app.get("/api/audit/csv")
-async def api_audit_csv(_admin: dict[str, Any] = Depends(require_admin)) -> Response:
-    csv_text = await export_audit_csv()
+async def api_audit_csv(
+    mode: str = Query(default="cycles"),
+    search: str = Query(default=""),
+    status: str = Query(default=""),
+    person: str = Query(default=""),
+    key: str = Query(default=""),
+    period: str = Query(default=""),
+    action: str = Query(default=""),
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> Response:
+    csv_text = await export_audit_csv(
+        mode=mode,
+        search=search,
+        status_filter=status,
+        person_filter=person,
+        key_filter=key,
+        period=period,
+        action=action,
+    )
     bom = "\ufeff"
+    filename = "roomflow_history_cycles.csv" if mode != "events" else "roomflow_audit_events.csv"
     return PlainTextResponse(
         content=bom + csv_text,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="roomflow_audit.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

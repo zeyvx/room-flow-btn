@@ -305,8 +305,14 @@
     keySearch: "",
     userFilter: "all",
     userSearch: "",
+    auditMode: "cycles",
+    auditPeriod: "",
+    auditCycleStatus: "",
+    auditPerson: "",
+    auditKey: "",
     auditAction: "",
     auditSearch: "",
+    expandedCycles: new Set(),
     notifDelivery: "all",
     notifType: "",
     dashboard: null,
@@ -382,10 +388,21 @@
     usersEmpty: document.getElementById("users-empty"),
     usersResetBtn: document.getElementById("users-reset-btn"),
     addUserInlineBtn: document.getElementById("add-user-inline-btn"),
+    auditKpiStrip: document.getElementById("audit-kpi-strip"),
+    auditCyclesWrap: document.getElementById("audit-cycles-wrap"),
+    auditCyclesTbody: document.getElementById("audit-cycles-tbody"),
+    auditEventsWrap: document.getElementById("audit-events-wrap"),
     auditTbody: document.getElementById("audit-tbody"),
     auditEmpty: document.getElementById("audit-empty"),
+    auditEmptyText: document.getElementById("audit-empty-text"),
+    auditResetBtn: document.getElementById("audit-reset-btn"),
     auditSearch: document.getElementById("audit-search"),
+    auditPersonFilter: document.getElementById("audit-person-filter"),
+    auditKeyFilter: document.getElementById("audit-key-filter"),
+    auditCycleFilter: document.getElementById("audit-cycle-filter"),
     auditActionFilter: document.getElementById("audit-action-filter"),
+    auditExpandAllBtn: document.getElementById("audit-expand-all-btn"),
+    auditActiveChips: document.getElementById("audit-active-chips"),
     downloadCsvBtn: document.getElementById("download-csv-btn"),
     botKpiStrip: document.getElementById("bot-kpi-strip"),
     botBeacon: document.getElementById("bot-beacon"),
@@ -1000,14 +1017,24 @@
       els.unverifiedReturnsSection.classList.add("hidden");
     }
 
-    // Active transfers
+    // Active transfers & key requests
     clearNode(els.pendingTransfersTbody);
     if (pending_transfers.length > 0) {
       els.pendingTransfersSection.classList.remove("hidden");
       for (const tx of pending_transfers) {
+        const isAsk = tx.initiated_by === "recipient";
         const tr = el("tr");
         const tdKey = el("td");
         tdKey.appendChild(makeRoomChip(tx.key_name, tx.key_id));
+        const kindWrap = el("div", "tx-kind-wrap");
+        kindWrap.appendChild(
+          el(
+            "span",
+            isAsk ? "status-tag status-pending" : "status-tag status-issued",
+            isAsk ? "Запрос ключа" : "Передача"
+          )
+        );
+        tdKey.appendChild(kindWrap);
         tr.appendChild(tdKey);
 
         const tdFrom = el("td");
@@ -1023,7 +1050,11 @@
         tr.appendChild(el("td", "mono", formatTs(tx.created_at)));
 
         const tdAct = el("td", "col-right");
-        const cancelBtn = makeButton("btn btn-secondary btn-sm", "x", "Отменить передачу");
+        const cancelBtn = makeButton(
+          "btn btn-secondary btn-sm",
+          "x",
+          isAsk ? "Отменить запрос" : "Отменить передачу"
+        );
         cancelBtn.addEventListener("click", () => handleCancelTransfer(tx.id, tx.key_name));
         tdAct.appendChild(cancelBtn);
         tr.appendChild(tdAct);
@@ -1059,6 +1090,14 @@
 
     if (filtered.length === 0) {
       els.keysEmpty.classList.remove("hidden");
+      const emptyP = els.keysEmpty.querySelector("p");
+      if (emptyP) {
+        emptyP.textContent =
+          keys.length === 0
+            ? "Ключей пока нет — добавьте первый кабинет или лабораторию кнопкой «Добавить ключ»."
+            : "Ключи по выбранному фильтру не найдены.";
+      }
+      els.keysResetBtn.classList.toggle("hidden", keys.length === 0);
       els.keysGrid.classList.add("hidden");
       els.keysTableWrap.classList.add("hidden");
     } else {
@@ -1163,7 +1202,11 @@
           subParts.push("не отмечено");
         }
         if (k.pending_transfer_to_name) {
-          subParts.push("→ " + k.pending_transfer_to_name);
+          subParts.push(
+            k.pending_transfer_initiated_by === "recipient"
+              ? "запрос от " + k.pending_transfer_to_name
+              : "→ " + k.pending_transfer_to_name
+          );
         }
         hInfo.appendChild(el("div", "cell-sub mono", subParts.join(" · ")));
         holder.appendChild(hInfo);
@@ -1254,7 +1297,14 @@
         const tgNote = k.holder_telegram_id ? (k.holder_username ? "@" + k.holder_username : "Telegram привязан") : "без Telegram";
         info.appendChild(el("div", "cell-sub", `${via} · ${tgNote}`));
         if (k.pending_transfer_to_name) {
-          info.appendChild(el("div", "cell-sub", "Передаётся → " + k.pending_transfer_to_name));
+          info.appendChild(
+            el(
+              "div",
+              "cell-sub",
+              (k.pending_transfer_initiated_by === "recipient" ? "Запрос от " : "Передаётся → ") +
+                k.pending_transfer_to_name
+            )
+          );
         }
         wrap.appendChild(info);
         tdHolder.appendChild(wrap);
@@ -1383,6 +1433,14 @@
     clearNode(els.usersTbody);
     if (filtered.length === 0) {
       els.usersEmpty.classList.remove("hidden");
+      const emptyP = els.usersEmpty.querySelector("p");
+      if (emptyP) {
+        emptyP.textContent =
+          users.length === 0
+            ? "Сотрудников пока нет — добавьте преподавателей и администраторов кнопкой «Добавить сотрудника»."
+            : "Сотрудники по выбранному фильтру не найдены.";
+      }
+      els.usersResetBtn.classList.toggle("hidden", users.length === 0);
       return;
     }
     els.usersEmpty.classList.add("hidden");
@@ -1505,11 +1563,622 @@
     }
   }
 
-  function renderAuditTab() {
-    const logs = state.dashboard.audit_logs;
+  function setAuditCycleFilter(statusVal) {
+    state.auditMode = "cycles";
+    state.auditCycleStatus = statusVal;
+    document.querySelectorAll("[data-audit-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.auditMode === "cycles");
+    });
+    if (els.auditCycleFilter) {
+      els.auditCycleFilter.value = statusVal;
+    }
+    renderAuditTab();
+  }
+
+  function setAuditPeriod(periodVal) {
+    state.auditPeriod = periodVal || "";
+    document.querySelectorAll("[data-audit-period]").forEach((b) => {
+      b.classList.toggle("active", (b.dataset.auditPeriod || "") === state.auditPeriod);
+    });
+    renderAuditTab();
+  }
+
+  function resetAuditFilters() {
+    state.auditSearch = "";
+    state.auditPerson = "";
+    state.auditKey = "";
+    state.auditCycleStatus = "";
+    state.auditAction = "";
+    state.auditPeriod = "";
+    if (els.auditSearch) els.auditSearch.value = "";
+    if (els.auditPersonFilter) els.auditPersonFilter.value = "";
+    if (els.auditKeyFilter) els.auditKeyFilter.value = "";
+    if (els.auditCycleFilter) els.auditCycleFilter.value = "";
+    if (els.auditActionFilter) els.auditActionFilter.value = "";
+    document.querySelectorAll("[data-audit-period]").forEach((b) => {
+      b.classList.toggle("active", (b.dataset.auditPeriod || "") === "");
+    });
+    renderAuditTab();
+  }
+
+  function filterAuditByPerson(personName) {
+    if (!personName) return;
+    state.auditPerson = state.auditPerson === personName ? "" : personName;
+    if (els.auditPersonFilter) {
+      els.auditPersonFilter.value = state.auditPerson;
+    }
+    renderAuditTab();
+  }
+
+  function makePersonFilterBtn(personName) {
+    const clean = personName || "—";
+    if (clean === "—") {
+      return el("span", "cell-primary", "—");
+    }
+    const btn = el("button", "person-link-btn", clean);
+    btn.type = "button";
+    btn.title = state.auditPerson === clean ? "Снять фильтр по сотруднику" : "Показать все операции: " + clean;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      filterAuditByPerson(clean);
+    });
+    return btn;
+  }
+
+  function matchesAuditPeriodClient(isoTs, period) {
+    if (!period || period === "all") return true;
+    if (!isoTs) return false;
+    const datePart = isoTs.split(" ")[0];
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
+    if (!m) return true;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diffDays = Math.round((today.getTime() - d.getTime()) / 86400000);
+    if (period === "today") return diffDays === 0;
+    if (period === "7d") return diffDays >= 0 && diffDays <= 6;
+    return true;
+  }
+
+  function cycleNeedsAttention(c) {
+    return (
+      c.status === "pending_return" ||
+      (c.status === "returned_self" && !c.verified_by_admin) ||
+      (c.status === "active" && !c.pickup_confirmed)
+    );
+  }
+
+  function makeCycleStatusTag(c) {
+    if (c.status === "active") {
+      const tag = el("span", "status-tag status-issued");
+      tag.appendChild(el("span", "live-pulse-dot"));
+      tag.appendChild(document.createTextNode("На руках"));
+      return tag;
+    }
+    if (c.status === "pending_return") {
+      const tag = el("span", "status-tag status-pending");
+      tag.appendChild(el("span", "live-pulse-dot"));
+      tag.appendChild(document.createTextNode("Ожидает возврата"));
+      return tag;
+    }
+    if (c.status === "returned") {
+      return el("span", "status-tag status-available", "Сдан");
+    }
+    if (c.status === "returned_self") {
+      return el("span", "status-tag status-available", c.verified_by_admin ? "Сдан · проверен" : "Сдан (на проверке)");
+    }
+    return el("span", "status-tag status-unconfirmed", "Закрыт админом");
+  }
+
+  function syncAuditPersonOptions(cycles, users) {
+    if (!els.auditPersonFilter) return;
+    const prev = state.auditPerson;
+    const namesSet = new Set();
+    (users || []).forEach((u) => {
+      if (u.full_name) namesSet.add(u.full_name);
+    });
+    (cycles || []).forEach((c) => {
+      (c.participants || []).forEach((p) => {
+        if (p) namesSet.add(p);
+      });
+    });
+    const sortedNames = Array.from(namesSet).sort((a, b) => a.localeCompare(b, "ru"));
+    clearNode(els.auditPersonFilter);
+    const allOpt = el("option", "", "Все сотрудники");
+    allOpt.value = "";
+    els.auditPersonFilter.appendChild(allOpt);
+    for (const name of sortedNames) {
+      const opt = el("option", "", name);
+      opt.value = name;
+      els.auditPersonFilter.appendChild(opt);
+    }
+    if (prev && sortedNames.includes(prev)) {
+      els.auditPersonFilter.value = prev;
+    } else {
+      state.auditPerson = "";
+      els.auditPersonFilter.value = "";
+    }
+  }
+
+  function syncAuditKeyOptions(cycles, keys) {
+    if (!els.auditKeyFilter) return;
+    const prev = state.auditKey;
+    const keysSet = new Set();
+    (keys || []).forEach((k) => {
+      if (k.name) keysSet.add(k.name);
+    });
+    (cycles || []).forEach((c) => {
+      if (c.key_name && c.key_name !== "—") keysSet.add(c.key_name);
+    });
+    const sortedKeys = Array.from(keysSet).sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
+    clearNode(els.auditKeyFilter);
+    const allOpt = el("option", "", "Все ключи");
+    allOpt.value = "";
+    els.auditKeyFilter.appendChild(allOpt);
+    for (const keyName of sortedKeys) {
+      const opt = el("option", "", keyName);
+      opt.value = keyName;
+      els.auditKeyFilter.appendChild(opt);
+    }
+    if (prev && sortedKeys.includes(prev)) {
+      els.auditKeyFilter.value = prev;
+    } else {
+      state.auditKey = "";
+      els.auditKeyFilter.value = "";
+    }
+  }
+
+  function renderAuditActiveChips() {
+    if (!els.auditActiveChips) return;
+    clearNode(els.auditActiveChips);
+    const chips = [];
+    const periodLabels = { today: "Сегодня", "7d": "За 7 дней" };
+    const statusLabels = {
+      active: "Сейчас на руках",
+      attention: "Требуют внимания",
+      transferred: "С передачей коллегам",
+      pending_return: "Ожидают возврата",
+      returned: "Завершённые сдачи",
+      force_returned: "Закрыты админом",
+    };
+
+    if (state.auditPeriod) {
+      chips.push({
+        label: "Период: " + (periodLabels[state.auditPeriod] || state.auditPeriod),
+        onClear: () => setAuditPeriod(""),
+      });
+    }
+    if (state.auditPerson) {
+      chips.push({
+        label: "Сотрудник: " + state.auditPerson,
+        onClear: () => {
+          state.auditPerson = "";
+          if (els.auditPersonFilter) els.auditPersonFilter.value = "";
+          renderAuditTab();
+        },
+      });
+    }
+    if (state.auditKey) {
+      chips.push({
+        label: "Ключ: " + state.auditKey,
+        onClear: () => {
+          state.auditKey = "";
+          if (els.auditKeyFilter) els.auditKeyFilter.value = "";
+          renderAuditTab();
+        },
+      });
+    }
+    if (state.auditMode === "cycles" && state.auditCycleStatus) {
+      chips.push({
+        label: "Статус: " + (statusLabels[state.auditCycleStatus] || state.auditCycleStatus),
+        onClear: () => setAuditCycleFilter(""),
+      });
+    }
+    if (state.auditMode === "events" && state.auditAction) {
+      chips.push({
+        label: "Операция: " + actionLabel(state.auditAction),
+        onClear: () => {
+          state.auditAction = "";
+          if (els.auditActionFilter) els.auditActionFilter.value = "";
+          renderAuditTab();
+        },
+      });
+    }
+    if (state.auditSearch.trim()) {
+      chips.push({
+        label: "Поиск: «" + state.auditSearch.trim() + "»",
+        onClear: () => {
+          state.auditSearch = "";
+          if (els.auditSearch) els.auditSearch.value = "";
+          renderAuditTab();
+        },
+      });
+    }
+
+    if (chips.length === 0) {
+      els.auditActiveChips.classList.add("hidden");
+      return;
+    }
+
+    els.auditActiveChips.classList.remove("hidden");
+    for (const ch of chips) {
+      const chipEl = el("span", "active-filter-chip");
+      chipEl.appendChild(document.createTextNode(ch.label));
+      const clr = el("button", "filter-chip-clear");
+      clr.type = "button";
+      clr.title = "Убрать фильтр";
+      clr.appendChild(svgIcon("x", 12));
+      clr.addEventListener("click", ch.onClear);
+      chipEl.appendChild(clr);
+      els.auditActiveChips.appendChild(chipEl);
+    }
+
+    if (chips.length > 1) {
+      const resetAll = makeButton("btn btn-ghost btn-xs filter-chips-reset", "rotate-ccw", "Сбросить всё");
+      resetAll.addEventListener("click", resetAuditFilters);
+      els.auditActiveChips.appendChild(resetAll);
+    }
+  }
+
+  function getFilteredAuditCycles(cycles) {
     const query = state.auditSearch.trim().toLowerCase();
+    const sf = state.auditCycleStatus;
+    const pf = state.auditPerson.toLowerCase();
+    const kf = state.auditKey.toLowerCase();
+    const per = state.auditPeriod;
+    return (cycles || []).filter((c) => {
+      if (per && !matchesAuditPeriodClient(c.taken_at, per) && !matchesAuditPeriodClient(c.last_activity_at, per)) {
+        return false;
+      }
+      if (sf === "active" && c.status !== "active" && c.status !== "pending_return") return false;
+      if (sf === "attention" && !cycleNeedsAttention(c)) return false;
+      if (sf === "transferred" && Number(c.transfer_count || 0) === 0) return false;
+      if (sf === "returned" && !["returned", "returned_self", "force_returned"].includes(c.status)) return false;
+      if (sf === "pending_return" && c.status !== "pending_return") return false;
+      if (sf === "force_returned" && c.status !== "force_returned") return false;
+      if (kf && (c.key_name || "").toLowerCase() !== kf) return false;
+      if (pf && !(c.participants || []).some((p) => p.toLowerCase() === pf)) return false;
+      if (!query) return true;
+      const hay = [
+        c.key_name,
+        c.taken_by,
+        c.returned_by,
+        c.current_holder,
+        c.pending_transfer_to,
+        c.return_place_label,
+        ...(c.transfers || []).map((t) => `${t.from_name} ${t.to_name}`),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(query);
+    });
+  }
+
+  function renderAuditTab() {
+    const logs = state.dashboard.audit_logs || [];
+    const cycles = state.dashboard.audit_cycles || [];
+    const users = state.dashboard.users || [];
+    const keys = state.dashboard.keys || [];
+
+    syncAuditPersonOptions(cycles, users);
+    syncAuditKeyOptions(cycles, keys);
+
+    // KPI Summary Strip
+    const totalCycles = cycles.length;
+    const activeCycles = cycles.filter((c) => c.status === "active" || c.status === "pending_return").length;
+    const attentionCycles = cycles.filter(cycleNeedsAttention).length;
+    const completedCycles = cycles.filter((c) =>
+      ["returned", "returned_self", "force_returned"].includes(c.status)
+    ).length;
+
+    clearNode(els.auditKpiStrip);
+    const pctC = (n) => (totalCycles > 0 ? Math.round((n / totalCycles) * 100) : 0);
+    const auditMetrics = [
+      {
+        flt: "",
+        label: "Всего выдач ключей",
+        val: totalCycles,
+        sub: "Полные циклы от взятия до сдачи",
+        icon: "history",
+        tone: "primary",
+        pct: totalCycles > 0 ? 100 : 0,
+      },
+      {
+        flt: "active",
+        label: "Сейчас на руках",
+        val: activeCycles,
+        sub: activeCycles > 0 ? "Активные незакрытые выдачи" : "Все ключи в базе",
+        icon: "key",
+        tone: "amber",
+        pct: pctC(activeCycles),
+      },
+      {
+        flt: "attention",
+        label: "Требуют внимания",
+        val: attentionCycles,
+        sub: attentionCycles > 0 ? "Возвраты, проверки и отметки" : "Всё подтверждено",
+        icon: "alert-circle",
+        tone: attentionCycles > 0 ? "blue" : "green",
+        pct: pctC(attentionCycles),
+      },
+      {
+        flt: "returned",
+        label: "Завершённые сдачи",
+        val: completedCycles,
+        sub: `${pctC(completedCycles)}% успешно возвращено`,
+        icon: "check-circle",
+        tone: "green",
+        pct: pctC(completedCycles),
+      },
+    ];
+    auditMetrics.forEach((m, idx) => {
+      const isSelected = state.auditMode === "cycles" && state.auditCycleStatus === m.flt;
+      els.auditKpiStrip.appendChild(
+        buildKpiCard(
+          "audit_" + (m.flt || "all"),
+          m.label,
+          m.val,
+          m.sub,
+          m.icon,
+          isSelected,
+          () => setAuditCycleFilter(m.flt),
+          { tone: m.tone, pct: m.pct, idx }
+        )
+      );
+    });
+
+    const isCycles = state.auditMode === "cycles";
+    els.auditCyclesWrap.classList.toggle("hidden", !isCycles);
+    els.auditEventsWrap.classList.toggle("hidden", isCycles);
+    els.auditCycleFilter.classList.toggle("hidden", !isCycles);
+    els.auditActionFilter.classList.toggle("hidden", isCycles);
+    if (els.auditPersonFilter) els.auditPersonFilter.classList.remove("hidden");
+    if (els.auditKeyFilter) els.auditKeyFilter.classList.remove("hidden");
+    if (els.auditExpandAllBtn) els.auditExpandAllBtn.classList.toggle("hidden", !isCycles);
+
+    renderAuditActiveChips();
+
+    const query = state.auditSearch.trim().toLowerCase();
+
+    if (isCycles) {
+      const filteredCycles = getFilteredAuditCycles(cycles);
+      const hasFilters = Boolean(query || state.auditCycleStatus || state.auditPerson || state.auditKey || state.auditPeriod);
+
+      if (els.auditExpandAllBtn) {
+        const allExpanded =
+          filteredCycles.length > 0 && filteredCycles.every((c) => state.expandedCycles.has(c.cycle_id));
+        els.auditExpandAllBtn.disabled = filteredCycles.length === 0;
+        const ic = els.auditExpandAllBtn.querySelector(".btn-icon");
+        const lbl = els.auditExpandAllBtn.querySelector("span:last-child");
+        if (ic) {
+          clearNode(ic);
+          ic.appendChild(svgIcon(allExpanded ? "chevron-up" : "chevron-down", 14));
+        }
+        if (lbl) lbl.textContent = allExpanded ? "Свернуть все" : "Развернуть все";
+      }
+
+      clearNode(els.auditCyclesTbody);
+      if (filteredCycles.length === 0) {
+        els.auditEmpty.classList.remove("hidden");
+        els.auditEmptyText.textContent =
+          totalCycles === 0
+            ? "История выдачи пока пуста — здесь появятся цепочки: кто взял, кому передал и кто сдал ключ."
+            : "По выбранным фильтрам записи не найдены.";
+        els.auditResetBtn.classList.toggle("hidden", !hasFilters);
+        return;
+      }
+      els.auditEmpty.classList.add("hidden");
+
+      const toggleRowExpand = (cycleId) => {
+        if (state.expandedCycles.has(cycleId)) {
+          state.expandedCycles.delete(cycleId);
+        } else {
+          state.expandedCycles.add(cycleId);
+        }
+        renderAuditTab();
+      };
+
+      filteredCycles.forEach((c, idx) => {
+        const isExpanded = state.expandedCycles.has(c.cycle_id);
+        const tr = el("tr", "cycle-row is-clickable" + (isExpanded ? " is-expanded" : ""));
+        tr.style.animationDelay = Math.min(idx * 22, 180) + "ms";
+        if (state.flashKeyName && state.flashKeyName === c.key_name) {
+          tr.classList.add("row-flash");
+        }
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest("button, a, input, select")) return;
+          toggleRowExpand(c.cycle_id);
+        });
+
+        // Col 1: Key, Status, Duration
+        const tdKey = el("td");
+        const keyCol = el("div", "cycle-key-col");
+        keyCol.appendChild(makeRoomChip(c.key_name, c.key_id));
+        const metaRow = el("div", "cycle-meta-row");
+        metaRow.appendChild(makeCycleStatusTag(c));
+        const durChip = el("span", "duration-chip");
+        durChip.appendChild(svgIcon("clock", 11));
+        durChip.appendChild(document.createTextNode(c.duration_label || "—"));
+        metaRow.appendChild(durChip);
+        keyCol.appendChild(metaRow);
+        if (c.status === "active" && !c.pickup_confirmed) {
+          keyCol.appendChild(el("div", "cell-sub", "Взятие ещё не отмечено"));
+        }
+        tdKey.appendChild(keyCol);
+        tr.appendChild(tdKey);
+
+        // Col 2: Who took & when
+        const tdTaken = el("td");
+        const takenPerson = el("div", "person-cell");
+        takenPerson.appendChild(makeAvatar(c.taken_by));
+        const takenInfo = el("div");
+        const takenPrimary = el("div", "cell-primary");
+        takenPrimary.appendChild(makePersonFilterBtn(c.taken_by));
+        takenInfo.appendChild(takenPrimary);
+        const takenMeta = el("div", "cycle-stage-meta");
+        takenMeta.appendChild(el("span", "cell-sub mono", formatTs(c.taken_at)));
+        takenMeta.appendChild(el("span", "cycle-via-tag", c.taken_via_label || "Выдача"));
+        takenInfo.appendChild(takenMeta);
+        takenPerson.appendChild(takenInfo);
+        tdTaken.appendChild(takenPerson);
+        tr.appendChild(tdTaken);
+
+        // Col 3: Transfers (to whom & when)
+        const tdTx = el("td");
+        const transfers = c.transfers || [];
+        if (transfers.length > 0 || c.pending_transfer_to) {
+          const chain = el("div", "cycle-transfer-chain");
+          for (const tx of transfers) {
+            const hop = el("div", "cycle-hop-item");
+            const route = el("div", "cycle-hop-route");
+            route.appendChild(makePersonFilterBtn(tx.from_name));
+            const arr = el("span", "cycle-hop-arrow");
+            arr.appendChild(svgIcon("arrow-right", 12));
+            route.appendChild(arr);
+            route.appendChild(makePersonFilterBtn(tx.to_name));
+            hop.appendChild(route);
+            hop.appendChild(el("div", "cycle-hop-time mono", formatTs(tx.at)));
+            chain.appendChild(hop);
+          }
+          if (c.pending_transfer_to) {
+            const pendHop = el("div", "cycle-hop-item");
+            const route = el("div", "cycle-hop-route");
+            const prefix = c.pending_transfer_kind === "ask" ? "Запрос ключа от " : "Ожидает приёма → ";
+            route.appendChild(document.createTextNode(prefix));
+            route.appendChild(makePersonFilterBtn(c.pending_transfer_to));
+            pendHop.appendChild(route);
+            chain.appendChild(pendHop);
+          }
+          tdTx.appendChild(chain);
+        } else {
+          const dash = el("span", "cycle-empty-dash", "Без передач");
+          tdTx.appendChild(dash);
+        }
+        tr.appendChild(tdTx);
+
+        // Col 4: Who returned & when
+        const tdRet = el("td");
+        if (c.returned_by && c.returned_at) {
+          const retPerson = el("div", "person-cell");
+          retPerson.appendChild(makeAvatar(c.returned_by));
+          const retInfo = el("div");
+          const retPrimary = el("div", "cell-primary");
+          retPrimary.appendChild(makePersonFilterBtn(c.returned_by));
+          retInfo.appendChild(retPrimary);
+          retInfo.appendChild(el("div", "cell-sub mono", formatTs(c.returned_at)));
+          const retMeta = el("div", "cycle-stage-meta");
+          retMeta.appendChild(makePlaceBadge({ return_place: c.return_place, return_place_label: c.return_place_label }));
+          retInfo.appendChild(retMeta);
+          retPerson.appendChild(retInfo);
+          tdRet.appendChild(retPerson);
+        } else if (c.status === "pending_return") {
+          const retPerson = el("div", "person-cell");
+          retPerson.appendChild(makeAvatar(c.current_holder));
+          const retInfo = el("div");
+          const retPrimary = el("div", "cell-primary");
+          retPrimary.appendChild(makePersonFilterBtn(c.current_holder || "—"));
+          retInfo.appendChild(retPrimary);
+          retInfo.appendChild(el("div", "cell-sub mono", "Запрос: " + formatTs(c.return_requested_at)));
+          const retMeta = el("div", "cycle-stage-meta");
+          retMeta.appendChild(makePlaceBadge({ return_place: c.return_place, return_place_label: c.return_place_label }));
+          retInfo.appendChild(retMeta);
+          retPerson.appendChild(retInfo);
+          tdRet.appendChild(retPerson);
+        } else {
+          const holdWrap = el("div", "person-cell");
+          holdWrap.appendChild(makeAvatar(c.current_holder));
+          const holdInfo = el("div");
+          const holdPrimary = el("div", "cell-primary");
+          holdPrimary.appendChild(makePersonFilterBtn(c.current_holder || "—"));
+          holdInfo.appendChild(holdPrimary);
+          holdInfo.appendChild(el("div", "cell-sub", "Ключ ещё не сдан"));
+          holdWrap.appendChild(holdInfo);
+          tdRet.appendChild(holdWrap);
+        }
+        tr.appendChild(tdRet);
+
+        // Col 5: Quick admin actions + expand details
+        const tdRoute = el("td", "col-right");
+        const rowActs = el("div", "cycle-row-actions");
+
+        if (c.pending_return_id) {
+          const accBtn = makeButton("btn btn-primary btn-xs", "check", "Принять");
+          accBtn.addEventListener("click", () => handleReturnAction(c.pending_return_id, true, accBtn));
+          rowActs.appendChild(accBtn);
+        } else if (c.unverified_return_id) {
+          const verBtn = makeButton("btn btn-secondary btn-xs", "check-check", "Проверить");
+          verBtn.addEventListener("click", () => handleVerifyReturn(c.unverified_return_id, verBtn));
+          rowActs.appendChild(verBtn);
+        } else if (c.status === "active" && c.key_id) {
+          const remBtn = makeButton("btn btn-secondary btn-xs", "bell", "Напомнить", "Напомнить держателю в Telegram");
+          remBtn.addEventListener("click", () => handleRemindKey(c.key_id, remBtn));
+          rowActs.appendChild(remBtn);
+
+          const clsBtn = makeButton("btn btn-ghost btn-xs", "rotate-ccw", "Закрыть", "Закрыть выдачу принудительно");
+          clsBtn.addEventListener("click", () => handleForceReturn(c.key_id, c.key_name));
+          rowActs.appendChild(clsBtn);
+        }
+
+        const toggleBtn = makeButton(
+          "btn btn-ghost btn-xs",
+          isExpanded ? "chevron-up" : "chevron-down",
+          isExpanded ? "Скрыть" : `Этапы (${(c.events || []).length})`
+        );
+        toggleBtn.addEventListener("click", () => toggleRowExpand(c.cycle_id));
+        rowActs.appendChild(toggleBtn);
+
+        tdRoute.appendChild(rowActs);
+        tr.appendChild(tdRoute);
+        els.auditCyclesTbody.appendChild(tr);
+
+        if (isExpanded) {
+          const dTr = el("tr", "cycle-detail-row");
+          const dTd = el("td");
+          dTd.colSpan = 5;
+          const wrap = el("div", "cycle-timeline-wrap");
+          const head = el("div", "cycle-timeline-head");
+          head.appendChild(svgIcon("history", 13));
+          head.appendChild(document.createTextNode(`Хронология этапов ключа «${c.key_name}» (${c.duration_label})`));
+          wrap.appendChild(head);
+
+          const steps = el("div", "cycle-timeline-steps");
+          for (const ev of c.events || []) {
+            const meta = ACTION_META[ev.action] || { label: ev.action, icon: "activity", tone: "neutral" };
+            const step = el("div", "cycle-step");
+            const badge = el("span", `cycle-step-badge tone-${meta.tone}`);
+            badge.appendChild(svgIcon(meta.icon, 12));
+            step.appendChild(badge);
+
+            const main = el("div", "cycle-step-main");
+            main.appendChild(el("span", "cycle-step-text", ev.details || meta.label));
+            main.appendChild(el("span", "cycle-step-time mono", formatTs(ev.at)));
+            step.appendChild(main);
+            steps.appendChild(step);
+          }
+          wrap.appendChild(steps);
+          dTd.appendChild(wrap);
+          dTr.appendChild(dTd);
+          els.auditCyclesTbody.appendChild(dTr);
+        }
+      });
+      return;
+    }
+
+    // Raw chronological events mode
+    const pfRaw = state.auditPerson.toLowerCase();
+    const kfRaw = state.auditKey.toLowerCase();
     const filtered = logs.filter((item) => {
+      if (state.auditPeriod && !matchesAuditPeriodClient(item.created_at, state.auditPeriod)) return false;
       if (state.auditAction && item.action !== state.auditAction) return false;
+      if (kfRaw && (item.key_name_snapshot || "").toLowerCase() !== kfRaw) return false;
+      if (pfRaw) {
+        const matchPerson =
+          (item.actor_name && item.actor_name.toLowerCase() === pfRaw) ||
+          (item.target_name && item.target_name.toLowerCase() === pfRaw) ||
+          (item.details && item.details.toLowerCase().includes(pfRaw));
+        if (!matchPerson) return false;
+      }
       if (!query) return true;
       return (
         (item.key_name_snapshot && item.key_name_snapshot.toLowerCase().includes(query)) ||
@@ -1518,8 +2187,14 @@
     });
 
     clearNode(els.auditTbody);
+    const hasEventFilter = Boolean(query || state.auditAction || state.auditPerson || state.auditKey || state.auditPeriod);
     if (filtered.length === 0) {
       els.auditEmpty.classList.remove("hidden");
+      els.auditEmptyText.textContent =
+        logs.length === 0
+          ? "Журнал событий пока пуст."
+          : "Операции по заданному фильтру отсутствуют.";
+      els.auditResetBtn.classList.toggle("hidden", !hasEventFilter);
       return;
     }
     els.auditEmpty.classList.add("hidden");
@@ -1982,7 +2657,11 @@
       pWrap.appendChild(pInfo);
       holderCard.appendChild(pWrap);
       if (k.pending_transfer_to_name) {
-        holderCard.appendChild(el("div", "cell-sub", "Ожидает подтверждения передачи → " + k.pending_transfer_to_name));
+        const prefix =
+          k.pending_transfer_initiated_by === "recipient"
+            ? "Запрос ключа от "
+            : "Ожидает подтверждения передачи → ";
+        holderCard.appendChild(el("div", "cell-sub", prefix + k.pending_transfer_to_name));
       }
       statusSec.appendChild(holderCard);
     } else {
@@ -2667,8 +3346,39 @@
     renderUsersTab();
   });
 
+  document.querySelectorAll("[data-audit-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.auditMode = btn.dataset.auditMode || "cycles";
+      document.querySelectorAll("[data-audit-mode]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.auditMode === state.auditMode);
+      });
+      renderAuditTab();
+    });
+  });
+
+  document.querySelectorAll("[data-audit-period]").forEach((btn) => {
+    btn.addEventListener("click", () => setAuditPeriod(btn.dataset.auditPeriod || ""));
+  });
+
   els.auditSearch.addEventListener("input", () => {
     state.auditSearch = els.auditSearch.value;
+    renderAuditTab();
+  });
+
+  els.auditPersonFilter.addEventListener("change", () => {
+    state.auditPerson = els.auditPersonFilter.value;
+    renderAuditTab();
+  });
+
+  if (els.auditKeyFilter) {
+    els.auditKeyFilter.addEventListener("change", () => {
+      state.auditKey = els.auditKeyFilter.value;
+      renderAuditTab();
+    });
+  }
+
+  els.auditCycleFilter.addEventListener("change", () => {
+    state.auditCycleStatus = els.auditCycleFilter.value;
     renderAuditTab();
   });
 
@@ -2676,6 +3386,23 @@
     state.auditAction = els.auditActionFilter.value;
     renderAuditTab();
   });
+
+  if (els.auditExpandAllBtn) {
+    els.auditExpandAllBtn.addEventListener("click", () => {
+      if (!state.dashboard) return;
+      const visible = getFilteredAuditCycles(state.dashboard.audit_cycles || []);
+      if (visible.length === 0) return;
+      const allExpanded = visible.every((c) => state.expandedCycles.has(c.cycle_id));
+      if (allExpanded) {
+        for (const c of visible) state.expandedCycles.delete(c.cycle_id);
+      } else {
+        for (const c of visible) state.expandedCycles.add(c.cycle_id);
+      }
+      renderAuditTab();
+    });
+  }
+
+  els.auditResetBtn.addEventListener("click", resetAuditFilters);
 
   els.keysResetBtn.addEventListener("click", () => {
     state.keySearch = "";
@@ -2749,7 +3476,15 @@
   async function downloadCsv(btn) {
     await withButtonLoading(btn, async () => {
       try {
-        const resp = await fetch("/api/audit/csv", {
+        const mode = state.auditMode === "events" ? "events" : "cycles";
+        const qs = new URLSearchParams({ mode });
+        if (state.auditSearch.trim()) qs.set("search", state.auditSearch.trim());
+        if (state.auditCycleStatus) qs.set("status", state.auditCycleStatus);
+        if (state.auditPerson) qs.set("person", state.auditPerson);
+        if (state.auditKey) qs.set("key", state.auditKey);
+        if (state.auditPeriod) qs.set("period", state.auditPeriod);
+        if (state.auditAction) qs.set("action", state.auditAction);
+        const resp = await fetch(`/api/audit/csv?${qs.toString()}`, {
           headers: { Authorization: "Bearer " + state.token },
         });
         if (!resp.ok) throw new Error("Не удалось скачать отчёт.");
@@ -2757,7 +3492,7 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = "roomflow_audit.csv";
+        a.download = mode === "events" ? "roomflow_audit_events.csv" : "roomflow_history_cycles.csv";
         document.body.appendChild(a);
         a.click();
         a.remove();

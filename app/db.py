@@ -91,6 +91,7 @@ async def init_db() -> None:
                 from_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 to_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 sender_confirmed INTEGER NOT NULL DEFAULT 1,
+                initiated_by TEXT NOT NULL DEFAULT 'sender',
                 status TEXT NOT NULL CHECK(status IN ('pending', 'accepted', 'declined', 'cancelled')) DEFAULT 'pending',
                 created_at TEXT NOT NULL,
                 resolved_at TEXT
@@ -154,6 +155,8 @@ async def init_db() -> None:
         tcols = {r["name"] for r in await cur_tcols.fetchall()}
         if "sender_confirmed" not in tcols:
             await db.execute("ALTER TABLE transfer_requests ADD COLUMN sender_confirmed INTEGER NOT NULL DEFAULT 1")
+        if "initiated_by" not in tcols:
+            await db.execute("ALTER TABLE transfer_requests ADD COLUMN initiated_by TEXT NOT NULL DEFAULT 'sender'")
 
         cur_rcols = await db.execute("PRAGMA table_info(return_requests)")
         rcols = {r["name"] for r in await cur_rcols.fetchall()}
@@ -191,73 +194,6 @@ async def init_db() -> None:
         await db.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('require_return_confirm', '1')",
         )
-
-        # Initial seed data on empty database
-        cur = await db.execute("SELECT COUNT(*) AS cnt FROM users")
-        row = await cur.fetchone()
-        if row and row["cnt"] == 0:
-            ts = now_iso()
-            seed_users = [
-                ("Ахмедова Дилноза Рустамовна", "Деканат / Вахта", None, "akhmedova_admin", "ADM101", "admin", 1),
-                ("Иванов Алексей Сергеевич", "Кафедра информатики", None, "ivanov_as", "TCH201", "teacher", 1),
-                ("Петрова Мария Владимировна", "Кафедра физики", None, "petrova_mv", "TCH202", "teacher", 0),
-                ("Каримов Тимур Бахтиярович", "Кафедра математики", None, "karimov_tb", "TCH203", "teacher", 0),
-                ("Соколова Елена Николаевна", "Иностранные языки", None, "sokolova_en", "TCH204", "teacher", 0),
-            ]
-            for full_name, dept, tg_id, tg_user, code, role, restricted in seed_users:
-                await db.execute(
-                    """
-                    INSERT INTO users (full_name, department, telegram_id, telegram_username, bind_code, role, can_access_restricted, is_active, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-                    """,
-                    (full_name, dept, tg_id, tg_user, code, role, restricted, ts),
-                )
-
-            seed_keys = [
-                ("401 кабинет", "standard", "issued", 2, ts),
-                ("402 кабинет", "standard", "available", None, None),
-                ("405 кабинет", "standard", "available", None, None),
-                ("301 кабинет", "standard", "pending_return", 3, ts),
-                ("304 кабинет", "standard", "available", None, None),
-                ("308 лаборатория", "restricted", "available", None, None),
-                ("202 кабинет", "standard", "available", None, None),
-                ("205 кабинет", "standard", "available", None, None),
-                ("210 кабинет", "standard", "available", None, None),
-                ("104 кабинет", "standard", "available", None, None),
-                ("Серверная 101", "restricted", "available", None, None),
-                ("Актовый зал", "restricted", "available", None, None),
-            ]
-            for name, level, status, holder_id, issued_at in seed_keys:
-                await db.execute(
-                    """
-                    INSERT INTO keys (name, access_level, status, current_holder_id, issued_at, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (name, level, status, holder_id, issued_at, ts),
-                )
-
-            # Seed pending return request for 301 кабинет and audit trail
-            await db.execute(
-                """
-                INSERT INTO return_requests (key_id, user_id, status, created_at)
-                VALUES (4, 3, 'pending', ?)
-                """,
-                (ts,),
-            )
-            await db.execute(
-                """
-                INSERT INTO audit_logs (key_id, key_name_snapshot, actor_user_id, action, details, created_at)
-                VALUES (1, '401 кабинет', 2, 'pickup', 'Преподаватель взял ключ «401 кабинет»', ?)
-                """,
-                (ts,),
-            )
-            await db.execute(
-                """
-                INSERT INTO audit_logs (key_id, key_name_snapshot, actor_user_id, action, details, created_at)
-                VALUES (4, '301 кабинет', 3, 'return_request', 'Преподаватель отправил запрос на возврат ключа «301 кабинет»', ?)
-                """,
-                (ts,),
-            )
 
         await db.commit()
     finally:

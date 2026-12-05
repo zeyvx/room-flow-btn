@@ -26,6 +26,7 @@ from app.services import (
     list_active_colleagues,
     list_keys_with_holders,
     pickup_key,
+    request_key_from_holder,
     request_return,
     request_transfer,
     respond_transfer,
@@ -169,44 +170,39 @@ async def _build_home_view(user: dict[str, Any], notice: str | None = None) -> t
     self_picked_count = state["self_picked_count"]
     incoming = state["incoming_transfers"]
 
-    dept = (user.get("department") or "").strip()
-    dept_part = f" · <i>{html.escape(dept)}</i>" if dept else ""
-
     lines = [
-        "🔑 <b>RoomFlow · Мои ключи</b>",
-        f"👤 <b>{html.escape(user['full_name'])}</b>{dept_part}",
+        f"🔑 <b>Мои ключи</b> · {html.escape(_short_name(user['full_name']))}",
     ]
 
     if notice:
-        lines.extend(["", f"✨ <i>{html.escape(notice)}</i>"])
+        lines.append(f"✅ <i>{html.escape(notice)}</i>")
 
     builder = InlineKeyboardBuilder()
 
     if held_keys:
-        lines.extend(["", f"🏷 <b>На руках ({len(held_keys)}):</b>"])
+        lines.append("")
         for idx, k in enumerate(held_keys, start=1):
             lock_tag = " 🔒" if k.get("access_level") == "restricted" else ""
-            via_label = "взят лично" if k.get("acquired_via", "pickup") == "pickup" else "от коллеги"
             since = format_short_time(k["issued_at"])
             elapsed = format_elapsed_short(k["issued_at"])
             elapsed_part = f" ({elapsed})" if elapsed else ""
+            prefix = f"{idx}. " if len(held_keys) > 1 else "• "
 
             if k.get("pending_return"):
                 place = (k["pending_return"].get("return_place") or "admin")
-                place_status = {
-                    "guard": "на вахте · ждёт проверки",
-                    "keybox": "в ключнице · ждёт проверки",
-                }.get(place, "у админа · ждёт подтверждения")
-                status_line = f"⏳ <i>{place_status}</i>"
+                place_short = {"guard": "на вахте", "keybox": "в ключнице"}.get(place, "у админа")
+                status_part = f" · ⏳ {place_short}"
+            elif k.get("incoming_key_request"):
+                ask_short = _short_name(k["incoming_key_request"]["to_name"])
+                status_part = f" · 🙋 просит {html.escape(ask_short)}"
             elif k.get("outgoing_transfer"):
                 to_short = _short_name(k["outgoing_transfer"]["to_name"])
-                status_line = f"⏳ <i>передаётся → {html.escape(to_short)}</i>"
+                status_part = f" · ⏳ → {html.escape(to_short)}"
             else:
-                status_line = "🟢 <i>активен</i>"
+                status_part = ""
 
             lines.append(
-                f"{idx}. <code>{html.escape(k['name'])}</code>{lock_tag}\n"
-                f"   └ {via_label} · <code>{html.escape(since)}</code>{elapsed_part} · {status_line}"
+                f"{prefix}<code>{html.escape(k['name'])}</code>{lock_tag} · <code>{html.escape(since)}</code>{elapsed_part}{status_part}"
             )
 
         if len(held_keys) == 1:
@@ -216,44 +212,59 @@ async def _build_home_view(user: dict[str, Any], notice: str | None = None) -> t
                 place_short = {"guard": "на вахте", "keybox": "в ключнице"}.get(place, "у админа")
                 builder.row(
                     InlineKeyboardButton(
-                        text=f"⏳ {k['name']} · {place_short}, ждёт проверки",
+                        text=f"⏳ {k['name']} ({place_short})",
                         callback_data=MenuCB(action="wait_return_info").pack(),
+                    )
+                )
+            elif k.get("incoming_key_request"):
+                ask = k["incoming_key_request"]
+                builder.row(
+                    InlineKeyboardButton(
+                        text=f"✅ Передать ({_short_name(ask['to_name'])})",
+                        callback_data=TransferRespCB(tx_id=ask["id"], decision="accept").pack(),
+                    ),
+                    InlineKeyboardButton(
+                        text="❌ Отказать",
+                        callback_data=TransferRespCB(tx_id=ask["id"], decision="decline").pack(),
+                    ),
+                )
+                builder.row(
+                    InlineKeyboardButton(
+                        text="↩️ Сдать",
+                        callback_data=KeyActionCB(key_id=k["id"], action="return_confirm").pack(),
                     )
                 )
             elif k.get("outgoing_transfer"):
                 tx = k["outgoing_transfer"]
                 builder.row(
                     InlineKeyboardButton(
-                        text=f"⏳ Ждёт приёма: {_short_name(tx['to_name'])}",
-                        callback_data=NoopCB(tag="wait_tx").pack(),
-                    )
-                )
-                builder.row(
-                    InlineKeyboardButton(
-                        text=f"❌ Отменить передачу ({k['name']})",
+                        text=f"❌ Отменить передачу → {_short_name(tx['to_name'])}",
                         callback_data=TransferRespCB(tx_id=tx["id"], decision="cancel").pack(),
                     )
                 )
             else:
                 builder.row(
                     InlineKeyboardButton(
-                        text="🤝 Передать коллеге",
+                        text="🤝 Передать",
                         callback_data=KeyActionCB(key_id=k["id"], action="transfer_pick").pack(),
                     ),
                     InlineKeyboardButton(
-                        text="↩️ Сдать ключ",
+                        text="↩️ Сдать",
                         callback_data=KeyActionCB(key_id=k["id"], action="return_confirm").pack(),
                     ),
                 )
         else:
             for k in held_keys:
                 if k.get("pending_return"):
-                    btn_text = f"⏳ {k['name']} · на возврате"
+                    btn_text = f"⏳ {k['name']} · возврат"
+                elif k.get("incoming_key_request"):
+                    ask_short = _short_name(k["incoming_key_request"]["to_name"])
+                    btn_text = f"🙋 {k['name']} · просит {ask_short}"
                 elif k.get("outgoing_transfer"):
                     to_short = _short_name(k["outgoing_transfer"]["to_name"])
                     btn_text = f"⏳ {k['name']} → {to_short}"
                 else:
-                    btn_text = f"🔑 {k['name']} · Передать / Сдать"
+                    btn_text = f"🔑 {k['name']}"
                 builder.row(
                     InlineKeyboardButton(
                         text=btn_text,
@@ -261,34 +272,70 @@ async def _build_home_view(user: dict[str, Any], notice: str | None = None) -> t
                     )
                 )
     else:
-        lines.extend(["", "📦 <b>На руках:</b> <i>ключей нет</i>"])
+        lines.extend(["", "<i>Ключей на руках нет</i>"])
+
+    outgoing_asks = state.get("outgoing_key_requests") or []
+    if outgoing_asks:
+        lines.append("")
+        for req in outgoing_asks[:2]:
+            lines.append(
+                f"🙋 <b>Попросили:</b> <code>{html.escape(req['key_name'])}</code> у <b>{html.escape(_short_name(req['from_name']))}</b>"
+            )
+            builder.row(
+                InlineKeyboardButton(
+                    text=f"❌ Отменить запрос ({req['key_name']})",
+                    callback_data=TransferRespCB(tx_id=req["id"], decision="cancel").pack(),
+                )
+            )
 
     if self_picked_count == 0:
-        free_suffix = f" ({free_count} своб.)" if free_count > 0 else " (нет своб.)"
+        free_suffix = f" ({free_count})" if free_count > 0 else " (нет)"
         builder.row(
             InlineKeyboardButton(
                 text=f"🔑 Взять ключ{free_suffix}",
                 callback_data=KeysPageCB(mode="take", flt="free", page=1).pack(),
             )
         )
-    else:
+
+    if len(incoming) == 1:
+        tx = incoming[0]
+        lock_tag = " 🔒" if tx.get("key_access_level") == "restricted" else ""
         lines.extend(
             [
                 "",
-                "📌 <i>Личный слот: 1/1 занят · доп. ключи можно получить только по передаче от коллег.</i>",
+                f"📥 <b>Передают:</b> <code>{html.escape(tx['key_name'])}</code>{lock_tag} от <b>{html.escape(_short_name(tx['from_name']))}</b>",
             ]
         )
-
-    if incoming:
-        lines.extend(["", f"📥 <b>Входящие передачи ({len(incoming)}):</b>"])
+        builder.row(
+            InlineKeyboardButton(
+                text=f"✅ Принять {tx['key_name']}",
+                callback_data=TransferRespCB(tx_id=tx["id"], decision="accept").pack(),
+            ),
+            InlineKeyboardButton(
+                text="❌ Откл.",
+                callback_data=TransferRespCB(tx_id=tx["id"], decision="decline").pack(),
+            ),
+        )
+        builder.row(
+            InlineKeyboardButton(
+                text="📋 Где ключи?",
+                callback_data=KeysPageCB(mode="browse", flt="busy", page=1).pack(),
+            ),
+            InlineKeyboardButton(
+                text="🔄 Обновить",
+                callback_data=MenuCB(action="home").pack(),
+            ),
+        )
+    elif len(incoming) > 1:
+        lines.append("")
+        lines.append(f"📥 <b>Входящие ({len(incoming)}):</b>")
         for tx in incoming[:3]:
-            lock_tag = " 🔒" if tx.get("key_access_level") == "restricted" else ""
             lines.append(
-                f"• <code>{html.escape(tx['key_name'])}</code>{lock_tag} от <b>{html.escape(_short_name(tx['from_name']))}</b>"
+                f"• <code>{html.escape(tx['key_name'])}</code> от {html.escape(_short_name(tx['from_name']))}"
             )
         builder.row(
             InlineKeyboardButton(
-                text=f"📥 Входящие передачи · {len(incoming)} ждут вас!",
+                text=f"📥 Входящие ({len(incoming)})",
                 callback_data=MenuCB(action="incoming").pack(),
             )
         )
@@ -312,9 +359,10 @@ async def _build_home_view(user: dict[str, Any], notice: str | None = None) -> t
                 text="📥 Входящие",
                 callback_data=MenuCB(action="incoming").pack(),
             ),
-        )
-        builder.row(
-            InlineKeyboardButton(text="🔄 Обновить", callback_data=MenuCB(action="home").pack())
+            InlineKeyboardButton(
+                text="🔄",
+                callback_data=MenuCB(action="home").pack(),
+            ),
         )
 
     return "\n".join(lines), builder.as_markup()
@@ -326,37 +374,43 @@ async def _build_key_manage_view(user: dict[str, Any], key_id: int) -> tuple[str
     if not target_key:
         return await _build_home_view(user)
 
-    via_label = "взят лично" if target_key.get("acquired_via", "pickup") == "pickup" else "получен по передаче"
+    via_label = "взят лично" if target_key.get("acquired_via", "pickup") == "pickup" else "от коллеги"
     since = format_short_time(target_key["issued_at"])
     elapsed = format_elapsed_short(target_key["issued_at"])
     elapsed_part = f" ({elapsed})" if elapsed else ""
-    lock_line = "\n🔒 <b>Доступ:</b> <i>со спецдопуском</i>" if target_key.get("access_level") == "restricted" else ""
+    lock_tag = " 🔒" if target_key.get("access_level") == "restricted" else ""
 
     lines = [
-        f"🔑 <b>Управление ключом</b>",
-        "",
-        f"🏷 <b>Ключ:</b> <code>{html.escape(target_key['name'])}</code>{lock_line}",
-        f"📌 <b>Получен:</b> {via_label}",
-        f"🕒 <b>На руках с:</b> <code>{html.escape(since)}</code>{elapsed_part}",
+        f"🔑 <b>{html.escape(target_key['name'])}</b>{lock_tag}",
+        f"🕒 С <code>{html.escape(since)}</code>{elapsed_part} · {via_label}",
     ]
 
     builder = InlineKeyboardBuilder()
     if target_key.get("pending_return"):
         place_txt = return_place_label(target_key["pending_return"].get("return_place"))
-        lines.extend(
-            [
-                "",
-                f"⏳ <b>Статус:</b> заявка на возврат отправлена ({html.escape(place_txt)}) — ожидает подтверждения администратора.",
-            ]
+        lines.append(f"⏳ Ожидает проверки ({html.escape(place_txt)})")
+    elif target_key.get("incoming_key_request"):
+        ask = target_key["incoming_key_request"]
+        lines.append(f"🙋 Просит: <b>{html.escape(_short_name(ask['to_name']))}</b>")
+        builder.row(
+            InlineKeyboardButton(
+                text="✅ Передать",
+                callback_data=TransferRespCB(tx_id=ask["id"], decision="accept").pack(),
+            ),
+            InlineKeyboardButton(
+                text="❌ Отказать",
+                callback_data=TransferRespCB(tx_id=ask["id"], decision="decline").pack(),
+            ),
+        )
+        builder.row(
+            InlineKeyboardButton(
+                text="↩️ Сдать",
+                callback_data=KeyActionCB(key_id=key_id, action="return_confirm").pack(),
+            )
         )
     elif target_key.get("outgoing_transfer"):
         tx = target_key["outgoing_transfer"]
-        lines.extend(
-            [
-                "",
-                f"⏳ <b>Передача:</b> отправлен запрос коллеге <b>{html.escape(tx['to_name'])}</b>.",
-            ]
-        )
+        lines.append(f"⏳ Передаётся → <b>{html.escape(_short_name(tx['to_name']))}</b>")
         builder.row(
             InlineKeyboardButton(
                 text="❌ Отменить передачу",
@@ -366,19 +420,16 @@ async def _build_key_manage_view(user: dict[str, Any], key_id: int) -> tuple[str
     else:
         builder.row(
             InlineKeyboardButton(
-                text="🤝 Передать коллеге",
+                text="🤝 Передать",
                 callback_data=KeyActionCB(key_id=key_id, action="transfer_pick").pack(),
             ),
             InlineKeyboardButton(
-                text="↩️ Сдать ключ",
+                text="↩️ Сдать",
                 callback_data=KeyActionCB(key_id=key_id, action="return_confirm").pack(),
             ),
         )
 
-    builder.row(
-        InlineKeyboardButton(text="◀️ Назад", callback_data=MenuCB(action="home").pack()),
-        InlineKeyboardButton(text="🏠 Главное меню", callback_data=MenuCB(action="home").pack()),
-    )
+    builder.row(InlineKeyboardButton(text="◀️ Назад", callback_data=MenuCB(action="home").pack()))
     return "\n".join(lines), builder.as_markup()
 
 
@@ -390,8 +441,10 @@ async def _build_keys_browser_view(
     self_picked_count: int,
 ) -> tuple[str, InlineKeyboardMarkup]:
     raw_keys = await list_keys_with_holders()
-    free_keys = sorted([k for k in raw_keys if k["status"] == "available"], key=lambda k: k["name"])
-    busy_keys = sorted([k for k in raw_keys if k["status"] != "available"], key=lambda k: k["name"])
+    # Hide keys currently held by this teacher so "Где ключи" only shows other teachers' or free keys
+    visible_keys = [k for k in raw_keys if k.get("current_holder_id") != user["id"]]
+    free_keys = sorted([k for k in visible_keys if k["status"] == "available"], key=lambda k: k["name"])
+    busy_keys = sorted([k for k in visible_keys if k["status"] != "available"], key=lambda k: k["name"])
 
     if flt == "free":
         keys = free_keys
@@ -400,7 +453,7 @@ async def _build_keys_browser_view(
         keys = busy_keys
         per_page = KEYS_PER_PAGE_LIST
     else:
-        keys = sorted(raw_keys, key=lambda k: (0 if k["status"] == "available" else 1, k["name"]))
+        keys = sorted(visible_keys, key=lambda k: (0 if k["status"] == "available" else 1, k["name"]))
         per_page = KEYS_PER_PAGE_LIST
 
     total_pages = max(1, math.ceil(len(keys) / per_page))
@@ -409,42 +462,27 @@ async def _build_keys_browser_view(
     chunk = keys[start : start + per_page]
 
     can_take_own = self_picked_count == 0
-    header = "🔑 <b>Взять свободный ключ</b>" if (mode == "take" and can_take_own) else "📋 <b>Обзор всех ключей</b>"
-    if flt == "free":
-        hint = (
-            "<i>Нажмите на свободный ключ, чтобы взять его.</i>"
-            if can_take_own
-            else "<i>Личный слот уже занят (1/1). Ниже показаны свободные ключи в наличии.</i>"
-        )
-    elif flt == "busy":
-        hint = "<i>Нажмите на ключ, чтобы посмотреть точное время и кафедру держателя.</i>"
-    else:
-        hint = "<i>🟢 Свободен · 🟡 У коллеги · ⏳ На возврате</i>"
-
-    text = (
-        f"{header}\n\n"
-        f"🟢 Свободно: <b>{len(free_keys)}</b>  ·  🟡 На руках: <b>{len(busy_keys)}</b>  ·  Всего: <b>{len(raw_keys)}</b>\n"
-        f"{hint}"
-    )
+    header = "🔑 <b>Взять ключ</b>" if (mode == "take" and can_take_own) else "📋 <b>Где ключи сейчас</b>"
+    text = f"{header}  ·  🟢 {len(free_keys)}  ·  🟡 {len(busy_keys)}"
 
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
-            text=f"{'• ' if flt == 'free' else ''}🟢 Свобод. ({len(free_keys)})",
+            text=f"{'• ' if flt == 'free' else ''}Свобод. ({len(free_keys)})",
             callback_data=KeysPageCB(mode=mode, flt="free", page=1).pack(),
         ),
         InlineKeyboardButton(
-            text=f"{'• ' if flt == 'busy' else ''}🟡 У коллег ({len(busy_keys)})",
+            text=f"{'• ' if flt == 'busy' else ''}У коллег ({len(busy_keys)})",
             callback_data=KeysPageCB(mode=mode, flt="busy", page=1).pack(),
         ),
         InlineKeyboardButton(
-            text=f"{'• ' if flt == 'all' else ''}Все ({len(raw_keys)})",
+            text=f"{'• ' if flt == 'all' else ''}Все",
             callback_data=KeysPageCB(mode=mode, flt="all", page=1).pack(),
         ),
     )
 
     if not chunk:
-        empty_label = "Свободных ключей сейчас нет" if flt == "free" else "Все ключи сейчас на месте"
+        empty_label = "Свободных ключей нет" if flt == "free" else "У коллег сейчас нет ключей"
         builder.row(InlineKeyboardButton(text=empty_label, callback_data=NoopCB(tag="empty").pack()))
     elif flt == "free":
         item_buttons: list[InlineKeyboardButton] = []
@@ -453,9 +491,9 @@ async def _build_keys_browser_view(
             if restricted_blocked:
                 label = f"🚫 🔒 {k['name']}"
             elif k["access_level"] == "restricted":
-                label = f"🟢 🔒 {k['name']}"
+                label = f"🔒 {k['name']}"
             else:
-                label = f"🟢 {k['name']}"
+                label = k["name"]
             item_buttons.append(
                 InlineKeyboardButton(
                     text=label,
@@ -468,12 +506,21 @@ async def _build_keys_browser_view(
         for k in chunk:
             if k["status"] == "available":
                 lock_tag = "🔒 " if k["access_level"] == "restricted" else ""
-                label = f"🟢 {lock_tag}{k['name']} · Свободен"
+                label = f"🟢 {lock_tag}{k['name']}"
             else:
                 holder_short = _short_name(k["holder_name"] or "Коллега")
                 elapsed = format_elapsed_short(k["issued_at"])
                 elapsed_txt = f" · {elapsed}" if elapsed else ""
-                icon = "⏳" if k["status"] == "pending_return" else "🟡"
+                if (
+                    k.get("pending_transfer_id")
+                    and k.get("pending_transfer_initiated_by") == "recipient"
+                    and k.get("pending_transfer_to_id") == user["id"]
+                ):
+                    icon = "🙋"
+                elif k["status"] == "pending_return":
+                    icon = "⏳"
+                else:
+                    icon = "🟡"
                 label = f"{icon} {k['name']} · {holder_short}{elapsed_txt}"
             builder.row(
                 InlineKeyboardButton(
@@ -482,48 +529,77 @@ async def _build_keys_browser_view(
                 )
             )
 
-    nav_row: list[InlineKeyboardButton] = []
-    if page > 1:
-        nav_row.append(
-            InlineKeyboardButton(
-                text="◀️",
-                callback_data=KeysPageCB(mode=mode, flt=flt, page=page - 1).pack(),
+    if total_pages > 1:
+        nav_row: list[InlineKeyboardButton] = []
+        if page > 1:
+            nav_row.append(
+                InlineKeyboardButton(
+                    text="◀️",
+                    callback_data=KeysPageCB(mode=mode, flt=flt, page=page - 1).pack(),
+                )
             )
-        )
-    nav_row.append(
-        InlineKeyboardButton(text=f"{page} / {total_pages}", callback_data=NoopCB(tag="page").pack())
-    )
-    if page < total_pages:
         nav_row.append(
-            InlineKeyboardButton(
-                text="▶️",
-                callback_data=KeysPageCB(mode=mode, flt=flt, page=page + 1).pack(),
-            )
+            InlineKeyboardButton(text=f"{page}/{total_pages}", callback_data=NoopCB(tag="page").pack())
         )
-    builder.row(*nav_row)
+        if page < total_pages:
+            nav_row.append(
+                InlineKeyboardButton(
+                    text="▶️",
+                    callback_data=KeysPageCB(mode=mode, flt=flt, page=page + 1).pack(),
+                )
+            )
+        builder.row(*nav_row)
+
     builder.row(
         InlineKeyboardButton(
             text="🔄 Обновить",
             callback_data=KeysPageCB(mode=mode, flt=flt, page=page).pack(),
         ),
-        InlineKeyboardButton(text="🏠 Главное меню", callback_data=MenuCB(action="home").pack()),
+        InlineKeyboardButton(text="🏠 Меню", callback_data=MenuCB(action="home").pack()),
+    )
+    return text, builder.as_markup()
+
+
+async def _build_ask_key_confirm_view(key_row: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
+    holder = key_row.get("holder_name") or "Коллега"
+    since = format_short_time(key_row.get("issued_at"))
+    elapsed = format_elapsed_short(key_row.get("issued_at"))
+    elapsed_part = f" ({elapsed})" if elapsed else ""
+    lock_tag = " 🔒" if key_row.get("access_level") == "restricted" else ""
+    no_tg_warn = (
+        "\n⚠️ <i>У коллеги ещё не подключён Telegram-бот.</i>"
+        if not key_row.get("holder_telegram_id")
+        else ""
+    )
+    text = (
+        f"🔑 <b>{html.escape(key_row['name'])}</b>{lock_tag}\n"
+        f"👤 Сейчас у: <b>{html.escape(holder)}</b> · <code>{html.escape(since)}</code>{elapsed_part}\n\n"
+        f"<b>Попросить ключ?</b>{no_tg_warn}"
+    )
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🙋 Попросить ключ",
+            callback_data=KeyActionCB(key_id=key_row["id"], action="ask_send").pack(),
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="◀️ К списку",
+            callback_data=KeysPageCB(mode="browse", flt="busy", page=1).pack(),
+        ),
+        InlineKeyboardButton(text="🏠 Меню", callback_data=MenuCB(action="home").pack()),
     )
     return text, builder.as_markup()
 
 
 async def _build_pickup_confirm_view(key_row: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
-    access_text = "🔒 Спецдоступ" if key_row["access_level"] == "restricted" else "Обычный ключ"
-    text = (
-        "🔑 <b>Подтверждение взятия ключа</b>\n\n"
-        f"🏷 <b>Ключ:</b> <code>{html.escape(key_row['name'])}</code>\n"
-        f"🛡 <b>Тип:</b> {access_text}\n"
-        "📌 <b>Лимит:</b> займёт ваш личный слот (1/1)\n\n"
-        "<i>Возьмите физический ключ и подтвердите действие кнопкой ниже.</i>"
-    )
+    lock_line = "\n🔒 <i>Спецключ</i>" if key_row["access_level"] == "restricted" else ""
+    text = f"🔑 <b>Взять <code>{html.escape(key_row['name'])}</code>?</b>{lock_line}"
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
-            text=f"✅ Да, беру {key_row['name']}",
+            text=f"✅ Да, взять {key_row['name']}",
             callback_data=KeyActionCB(key_id=key_row["id"], action="pickup_confirm").pack(),
         )
     )
@@ -532,7 +608,7 @@ async def _build_pickup_confirm_view(key_row: dict[str, Any]) -> tuple[str, Inli
             text="◀️ К списку",
             callback_data=KeysPageCB(mode="take", flt="free", page=1).pack(),
         ),
-        InlineKeyboardButton(text="🏠 Главное меню", callback_data=MenuCB(action="home").pack()),
+        InlineKeyboardButton(text="🏠 Меню", callback_data=MenuCB(action="home").pack()),
     )
     return text, builder.as_markup()
 
@@ -541,23 +617,16 @@ async def _build_return_confirm_view(key_row: dict[str, Any]) -> tuple[str, Inli
     settings = await get_settings_dict()
     require_confirm = settings.get("require_return_confirm", "1") != "0"
     elapsed = format_elapsed_short(key_row.get("issued_at"))
-    elapsed_line = f"\n🕒 <b>На руках:</b> {elapsed}" if elapsed else ""
-    mode_hint = (
-        "⏳ <i>После выбора заявка уйдёт администратору, и ключ освободится после проверки.</i>"
-        if require_confirm
-        else "🟢 <i>Свободный режим: ключ освободится сразу, а администратор увидит где его оставили.</i>"
-    )
+    elapsed_part = f" · {elapsed}" if elapsed else ""
+    mode_note = "" if require_confirm else " <i>(освободится сразу)</i>"
     text = (
-        "↩️ <b>Сдача ключа</b>\n\n"
-        f"🔑 <b>Ключ:</b> <code>{html.escape(key_row['name'])}</code>{elapsed_line}\n\n"
-        "<b>Где вы оставили физический ключ?</b>\n"
-        "<i>Выберите вариант ниже — место возврата сразу отобразится у администратора.</i>\n\n"
-        f"{mode_hint}"
+        f"↩️ <b>Сдать <code>{html.escape(key_row['name'])}</code></b>{elapsed_part}\n"
+        f"Где оставили ключ?{mode_note}"
     )
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
-            text="👤 Отдал(а) администратору",
+            text="👤 У администратора",
             callback_data=KeyActionCB(key_id=key_row["id"], action="ret_admin").pack(),
         )
     )
@@ -569,14 +638,11 @@ async def _build_return_confirm_view(key_row: dict[str, Any]) -> tuple[str, Inli
     )
     builder.row(
         InlineKeyboardButton(
-            text="🗝 В ключнице (никого нет)",
+            text="🗝 В ключнице",
             callback_data=KeyActionCB(key_id=key_row["id"], action="ret_keybox").pack(),
         )
     )
-    builder.row(
-        InlineKeyboardButton(text="◀️ Назад", callback_data=MenuCB(action="home").pack()),
-        InlineKeyboardButton(text="🏠 Главное меню", callback_data=MenuCB(action="home").pack()),
-    )
+    builder.row(InlineKeyboardButton(text="◀️ Назад", callback_data=MenuCB(action="home").pack()))
     return text, builder.as_markup()
 
 
@@ -588,23 +654,15 @@ async def _build_transfer_teachers_view(user: dict[str, Any], key_id: int, page:
 
     if is_restricted:
         colleagues = [c for c in colleagues if c.get("can_access_restricted")]
-        colleagues = sorted(
-            colleagues,
-            key=lambda c: (
-                0 if c.get("telegram_id") is not None else 1,
-                int(c.get("held_keys_count") or 0),
-                c["full_name"],
-            ),
-        )
-    else:
-        colleagues = sorted(
-            colleagues,
-            key=lambda c: (
-                0 if c.get("telegram_id") is not None else 1,
-                int(c.get("held_keys_count") or 0),
-                c["full_name"],
-            ),
-        )
+
+    colleagues = sorted(
+        colleagues,
+        key=lambda c: (
+            0 if c.get("telegram_id") is not None else 1,
+            int(c.get("held_keys_count") or 0),
+            c["full_name"],
+        ),
+    )
 
     total_pages = max(1, math.ceil(len(colleagues) / TEACHERS_PER_PAGE))
     page = max(1, min(page, total_pages))
@@ -612,28 +670,12 @@ async def _build_transfer_teachers_view(user: dict[str, Any], key_id: int, page:
     chunk = colleagues[start : start + TEACHERS_PER_PAGE]
 
     lock_note = " 🔒" if is_restricted else ""
-    restricted_rule = (
-        "\n🔒 <i>Спецключ можно передать только коллеге с допуском или сдать администратору.</i>"
-        if is_restricted
-        else ""
-    )
-    text = (
-        f"🤝 <b>Кому передать ключ</b> <code>{html.escape(key_name)}</code>{lock_note}\n\n"
-        "Выберите коллегу из списка.\n"
-        "<i>После вашего подтверждения получатель подтвердит приём у себя в боте.</i>"
-        f"{restricted_rule}"
-    )
+    text = f"🤝 <b>Передать <code>{html.escape(key_name)}</code>{lock_note}</b>\nКому передать?"
 
     builder = InlineKeyboardBuilder()
     if not chunk:
-        empty_msg = (
-            "Нет коллег с допуском к спецключам"
-            if is_restricted
-            else "Нет доступных преподавателей"
-        )
-        builder.row(
-            InlineKeyboardButton(text=empty_msg, callback_data=NoopCB(tag="nocol").pack())
-        )
+        empty_msg = "Нет коллег со спецдопуском" if is_restricted else "Нет преподавателей"
+        builder.row(InlineKeyboardButton(text=empty_msg, callback_data=NoopCB(tag="nocol").pack()))
         if is_restricted:
             builder.row(
                 InlineKeyboardButton(
@@ -646,11 +688,11 @@ async def _build_transfer_teachers_view(user: dict[str, Any], key_id: int, page:
             cnt = int(c.get("held_keys_count") or 0)
             has_tg = c.get("telegram_id") is not None
             if not has_tg:
-                label = f"⚠️ {_short_name(c['full_name'])} · без Telegram"
+                label = f"⚠️ {_short_name(c['full_name'])} · без TG"
             elif cnt > 0:
                 label = f"👤 {_short_name(c['full_name'])} · {cnt} кл."
             else:
-                label = f"👤 {_short_name(c['full_name'])} · свободен"
+                label = f"👤 {_short_name(c['full_name'])}"
             builder.row(
                 InlineKeyboardButton(
                     text=label,
@@ -658,57 +700,48 @@ async def _build_transfer_teachers_view(user: dict[str, Any], key_id: int, page:
                 )
             )
 
-    nav_row: list[InlineKeyboardButton] = []
-    if page > 1:
-        nav_row.append(
-            InlineKeyboardButton(
-                text="◀️",
-                callback_data=TeacherPageCB(key_id=key_id, page=page - 1).pack(),
+    if total_pages > 1:
+        nav_row: list[InlineKeyboardButton] = []
+        if page > 1:
+            nav_row.append(
+                InlineKeyboardButton(
+                    text="◀️",
+                    callback_data=TeacherPageCB(key_id=key_id, page=page - 1).pack(),
+                )
             )
-        )
-    nav_row.append(InlineKeyboardButton(text=f"{page} / {total_pages}", callback_data=NoopCB(tag="tpage").pack()))
-    if page < total_pages:
-        nav_row.append(
-            InlineKeyboardButton(
-                text="▶️",
-                callback_data=TeacherPageCB(key_id=key_id, page=page + 1).pack(),
+        nav_row.append(InlineKeyboardButton(text=f"{page}/{total_pages}", callback_data=NoopCB(tag="tpage").pack()))
+        if page < total_pages:
+            nav_row.append(
+                InlineKeyboardButton(
+                    text="▶️",
+                    callback_data=TeacherPageCB(key_id=key_id, page=page + 1).pack(),
+                )
             )
-        )
-    builder.row(*nav_row)
-    builder.row(
-        InlineKeyboardButton(text="◀️ Назад", callback_data=MenuCB(action="home").pack()),
-        InlineKeyboardButton(text="🏠 Главное меню", callback_data=MenuCB(action="home").pack()),
-    )
+        builder.row(*nav_row)
+
+    builder.row(InlineKeyboardButton(text="◀️ Назад", callback_data=MenuCB(action="home").pack()))
     return text, builder.as_markup()
 
 
 async def _build_transfer_confirm_view(key_row: dict[str, Any], to_user: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
-    dept = (to_user.get("department") or "").strip()
-    dept_part = f" ({html.escape(dept)})" if dept else ""
-    tg_warn = "" if to_user.get("telegram_id") else "\n\n⚠️ <i>У коллеги ещё не привязан Telegram — подтвердить приём он сможет после входа в бота.</i>"
+    tg_warn = "\n⚠️ <i>Коллега ещё не в боте.</i>" if not to_user.get("telegram_id") else ""
     text = (
-        "🤝 <b>Подтверждение передачи ключа</b>\n\n"
-        f"🔑 <b>Ключ:</b> <code>{html.escape(key_row['name'])}</code>\n"
-        f"👤 <b>Получатель:</b> {html.escape(to_user['full_name'])}{dept_part}\n\n"
-        "<b>Как происходит передача:</b>\n"
-        "1. Передайте физический ключ коллеге.\n"
-        "2. Нажмите «Подтвердить передачу» ниже.\n"
-        "3. Коллега получит запрос и подтвердит приём."
-        f"{tg_warn}"
+        f"🤝 <b>Передать <code>{html.escape(key_row['name'])}</code>?</b>\n"
+        f"Кому: <b>{html.escape(to_user['full_name'])}</b>{tg_warn}"
     )
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
-            text="✅ Передал(а) ключ, отправить",
+            text="✅ Отправить передачу",
             callback_data=TransferConfirmCB(key_id=key_row["id"], to_user_id=to_user["id"]).pack(),
         )
     )
     builder.row(
         InlineKeyboardButton(
-            text="◀️ Другой коллега",
+            text="◀️ Другой",
             callback_data=KeyActionCB(key_id=key_row["id"], action="transfer_pick").pack(),
         ),
-        InlineKeyboardButton(text="🏠 Главное меню", callback_data=MenuCB(action="home").pack()),
+        InlineKeyboardButton(text="🏠 Меню", callback_data=MenuCB(action="home").pack()),
     )
     return text, builder.as_markup()
 
@@ -719,36 +752,31 @@ async def _build_incoming_transfers_view(user: dict[str, Any]) -> tuple[str, Inl
     builder = InlineKeyboardBuilder()
 
     if not incoming:
-        text = (
-            "📥 <b>Входящие передачи</b>\n\n"
-            "<i>Сейчас нет ожидающих запросов на передачу ключа.</i>"
-        )
+        text = "📥 <b>Входящие передачи</b>\n\n<i>Ожидающих запросов нет.</i>"
     else:
-        lines = [f"📥 <b>Входящие передачи ({len(incoming)})</b>", ""]
+        lines = [f"📥 <b>Входящие ({len(incoming)})</b>", ""]
         for idx, tx in enumerate(incoming, start=1):
             lock_tag = " 🔒" if tx.get("key_access_level") == "restricted" else ""
             elapsed = format_elapsed_short(tx["created_at"])
-            elapsed_part = f" ({elapsed})" if elapsed else ""
+            time_note = elapsed or format_short_time(tx["created_at"])
             lines.append(
-                f"{idx}. <code>{html.escape(tx['key_name'])}</code>{lock_tag}\n"
-                f"   └ от <b>{html.escape(tx['from_name'])}</b> · <code>{html.escape(format_short_time(tx['created_at']))}</code>{elapsed_part}"
+                f"{idx}. <code>{html.escape(tx['key_name'])}</code>{lock_tag} · от <b>{html.escape(_short_name(tx['from_name']))}</b> ({time_note})"
             )
             builder.row(
                 InlineKeyboardButton(
-                    text=f"✅ Принять: {tx['key_name']}",
+                    text=f"✅ Принять {tx['key_name']}",
                     callback_data=TransferRespCB(tx_id=tx["id"], decision="accept").pack(),
                 ),
                 InlineKeyboardButton(
-                    text="❌ Отклонить",
+                    text="❌ Откл.",
                     callback_data=TransferRespCB(tx_id=tx["id"], decision="decline").pack(),
                 ),
             )
-        lines.extend(["", "<i>Нажмите «Принять» после того, как заберёте физический ключ.</i>"])
         text = "\n".join(lines)
 
     builder.row(
         InlineKeyboardButton(text="🔄 Обновить", callback_data=MenuCB(action="incoming").pack()),
-        InlineKeyboardButton(text="🏠 Главное меню", callback_data=MenuCB(action="home").pack()),
+        InlineKeyboardButton(text="◀️ Назад", callback_data=MenuCB(action="home").pack()),
     )
     return text, builder.as_markup()
 
@@ -873,7 +901,7 @@ async def cb_menu(callback: CallbackQuery, callback_data: MenuCB) -> None:
     action = callback_data.action
     if action == "wait_return_info":
         await callback.answer(
-            "Передайте физический ключ администратору или на вахту — после подтверждения в веб-панели ключ освободится.",
+            "Передайте ключ админу или на вахту — заявка ждёт подтверждения.",
             show_alert=True,
         )
         return
@@ -883,7 +911,7 @@ async def cb_menu(callback: CallbackQuery, callback_data: MenuCB) -> None:
         self_key = state["self_picked_key"]
         key_name = self_key["name"] if self_key else ""
         await callback.answer(
-            f"Личный слот уже занят («{key_name}»). Дополнительный ключ может только передать коллега.",
+            f"Слот занят («{key_name}»). Второй ключ можно получить только по передаче.",
             show_alert=True,
         )
         return
@@ -961,35 +989,62 @@ async def cb_key_action(callback: CallbackQuery, callback_data: KeyActionCB) -> 
             await callback.answer("Ключ не найден.", show_alert=True)
             return
         if key_row["status"] != "available":
+            if key_row["current_holder_id"] == user["id"]:
+                await callback.answer("Этот ключ уже у вас.", show_alert=True)
+                return
             holder = key_row["holder_name"] or "другой преподаватель"
             since = format_short_time(key_row["issued_at"])
-            elapsed = format_elapsed_short(key_row["issued_at"])
-            elapsed_txt = f" ({elapsed})" if elapsed else ""
-            status_txt = "Ожидает возврата" if key_row["status"] == "pending_return" else "На руках"
-            await callback.answer(
-                f"🔑 {key_row['name']}\n{status_txt}: {holder}\nС {since}{elapsed_txt}",
-                show_alert=True,
-            )
+            if key_row["status"] == "pending_return":
+                await callback.answer(
+                    f"🔑 {key_row['name']}\n⏳ {holder} уже сдаёт этот ключ (с {since}).",
+                    show_alert=True,
+                )
+                return
+            if key_row["access_level"] == "restricted" and not user["can_access_restricted"]:
+                await callback.answer(
+                    f"🔒 «{key_row['name']}» — спецключ.\nУ вас нет допуска — попросите администратора.",
+                    show_alert=True,
+                )
+                return
+            text, markup = await _build_ask_key_confirm_view(key_row)
+            await _edit_live_menu(callback, user, text, markup)
+            await callback.answer()
             return
 
         state = await get_teacher_active_state(user["id"])
         if state["self_picked_count"] >= 1:
             self_key = state["self_picked_key"]
             await callback.answer(
-                f"Ключ «{key_row['name']}» свободен, но ваш личный слот занят («{self_key['name']}»). Сначала сдайте его или получите второй по передаче.",
+                f"«{key_row['name']}» свободен, но у вас уже есть «{self_key['name']}». Сначала сдайте его.",
                 show_alert=True,
             )
             return
 
         if key_row["access_level"] == "restricted" and not user["can_access_restricted"]:
             await callback.answer(
-                f"Доступ к спецключу «{key_row['name']}» закрыт.\nСам взять нельзя — попросите администратора выдать ключ.",
+                f"«{key_row['name']}» — спецключ. Попросите администратора выдать его.",
                 show_alert=True,
             )
             return
         text, markup = await _build_pickup_confirm_view(key_row)
         await _edit_live_menu(callback, user, text, markup)
         await callback.answer()
+        return
+
+    if act == "ask_send":
+        try:
+            res = await request_key_from_holder(user["id"], callback_data.key_id)
+            await callback.answer(
+                f"Запрос отправлен: {_short_name(res['holder_name'])}",
+                show_alert=False,
+            )
+            text, markup = await _build_home_view(
+                user,
+                notice=f"Попросили «{res['key_name']}» у {_short_name(res['holder_name'])}.",
+            )
+            await _edit_live_menu(callback, user, text, markup)
+        except BusinessError as exc:
+            await callback.answer(str(exc), show_alert=True)
         return
 
     if act in ("pickup", "pickup_confirm"):
@@ -1030,16 +1085,16 @@ async def cb_key_action(callback: CallbackQuery, callback_data: KeyActionCB) -> 
             res = await request_return(user["id"], callback_data.key_id, return_place=place)
             if res.get("instant"):
                 await callback.answer(
-                    f"Ключ «{res['key_name']}» сдан ({res['return_place_label']})",
+                    f"Сдан «{res['key_name']}»",
                     show_alert=False,
                 )
-                notice = f"Ключ «{res['key_name']}» сдан ({res['return_place_label']}) и снова свободен."
+                notice = f"Сдан «{res['key_name']}» ({res['return_place_label']})."
             else:
                 await callback.answer(
                     f"Заявка на возврат «{res['key_name']}» отправлена",
                     show_alert=False,
                 )
-                notice = f"Заявка на возврат «{res['key_name']}» ({res['return_place_label']}) отправлена."
+                notice = f"Заявка на возврат «{res['key_name']}» отправлена."
             text, markup = await _build_home_view(user, notice=notice)
             await _edit_live_menu(callback, user, text, markup)
         except BusinessError as exc:
@@ -1126,17 +1181,29 @@ async def cb_transfer_response(callback: CallbackQuery, callback_data: TransferR
     try:
         if decision == "cancel":
             res = await cancel_transfer(callback_data.tx_id, user["id"])
-            await callback.answer(f"Передача «{res['key_name']}» отменена", show_alert=False)
-            text, markup = await _build_home_view(user, notice=f"Передача «{res['key_name']}» отменена.")
+            lbl = (
+                f"Запрос на «{res['key_name']}» отменён"
+                if res.get("initiated_by") == "recipient"
+                else f"Передача «{res['key_name']}» отменена"
+            )
+            await callback.answer(lbl, show_alert=False)
+            text, markup = await _build_home_view(user, notice=lbl + ".")
             await _edit_live_menu(callback, user, text, markup)
         elif decision in ("accept", "decline"):
             accept = decision == "accept"
             res = await respond_transfer(callback_data.tx_id, user["id"], accept=accept)
-            msg = (
-                f"Ключ «{res['key_name']}» принят"
-                if accept
-                else f"Передача «{res['key_name']}» отклонена"
-            )
+            if res.get("initiated_by") == "recipient":
+                msg = (
+                    f"Ключ «{res['key_name']}» передан → {_short_name(res['to_name'])}"
+                    if accept
+                    else f"Запрос на «{res['key_name']}» отклонён"
+                )
+            else:
+                msg = (
+                    f"Ключ «{res['key_name']}» принят"
+                    if accept
+                    else f"Передача «{res['key_name']}» отклонена"
+                )
             await callback.answer(msg, show_alert=False)
             text, markup = await _build_home_view(user, notice=msg)
             await _edit_live_menu(callback, user, text, markup)
