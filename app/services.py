@@ -23,6 +23,17 @@ class BusinessError(Exception):
     """Domain validation error returned cleanly to bot or HTTP client."""
 
 
+RETURN_PLACE_LABELS: dict[str, str] = {
+    "admin": "Передан администратору",
+    "guard": "Оставлен на вахте / у охраны",
+    "keybox": "Оставлен в ключнице (никого не было)",
+}
+
+
+def return_place_label(place: str | None) -> str:
+    return RETURN_PLACE_LABELS.get((place or "admin").strip(), RETURN_PLACE_LABELS["admin"])
+
+
 async def get_user_by_telegram(telegram_id: int, username: str | None = None) -> dict[str, Any] | None:
     db = await get_db()
     try:
@@ -357,7 +368,7 @@ async def pickup_key(user_id: int, key_id: int) -> dict[str, Any]:
             )
 
         await db.execute(
-            "UPDATE keys SET status = 'issued', current_holder_id = ?, acquired_via = 'pickup', issued_at = ? WHERE id = ?",
+            "UPDATE keys SET status = 'issued', current_holder_id = ?, acquired_via = 'pickup', issued_at = ?, pickup_confirmed = 0, pickup_confirmed_at = NULL WHERE id = ?",
             (user_id, ts, key_id),
         )
         await db.execute(
@@ -383,6 +394,7 @@ async def pickup_key(user_id: int, key_id: int) -> dict[str, Any]:
         username=user["telegram_username"],
         ts=ts,
         exclude_chat_ids=[user["telegram_id"]],
+        self_pickup=True,
     )
     await realtime_manager.broadcast_event(
         "pickup",
@@ -541,7 +553,7 @@ async def respond_transfer(tx_id: int, actor_user_id: int, accept: bool) -> dict
                 raise BusinessError("Ключ больше не находится у отправителя.")
 
             await db.execute(
-                "UPDATE keys SET current_holder_id = ?, acquired_via = 'transfer', issued_at = ? WHERE id = ?",
+                "UPDATE keys SET current_holder_id = ?, acquired_via = 'transfer', issued_at = ?, pickup_confirmed = 1, pickup_confirmed_at = NULL WHERE id = ?",
                 (actor_user_id, ts, tx["key_id"]),
             )
             await db.execute(
@@ -778,7 +790,9 @@ async def admin_cancel_transfer(tx_id: int, admin_label: str = "Админист
     return {"key_name": tx["key_name"]}
 
 
-async def request_return(user_id: int, key_id: int) -> dict[str, Any]:
+async def request_return(user_id: int, key_id: int, return_place: str = "admin") -> dict[str, Any]:
+    clean_place = return_place if return_place in RETURN_PLACE_LABELS else "admin"
+    place_txt = return_place_label(clean_place)
     ts = now_iso()
     db = await get_db()
     try:
@@ -795,34 +809,65 @@ async def request_return(user_id: int, key_id: int) -> dict[str, Any]:
             await db.rollback()
             raise BusinessError("Заявка на возврат этого ключа уже ожидает подтверждения администратора.")
 
+        cur_cfg = await db.execute("SELECT value FROM settings WHERE key = 'require_return_confirm'")
+        cfg_row = await cur_cfg.fetchone()
+        require_confirm = (cfg_row["value"] if cfg_row else "1") != "0"
+
         # Cancel any stale pending transfer for this key
         await db.execute(
             "UPDATE transfer_requests SET status = 'cancelled', resolved_at = ? WHERE key_id = ? AND status = 'pending'",
             (ts, key_id),
         )
 
-        await db.execute("UPDATE keys SET status = 'pending_return' WHERE id = ?", (key_id,))
-        cur_ret = await db.execute(
-            """
-            INSERT INTO return_requests (key_id, user_id, status, created_at)
-            VALUES (?, ?, 'pending', ?)
-            """,
-            (key_id, user_id, ts),
-        )
-        ret_id = cur_ret.lastrowid
-        await db.execute(
-            """
-            INSERT INTO audit_logs (key_id, key_name_snapshot, actor_user_id, action, details, created_at)
-            VALUES (?, ?, ?, 'return_request', ?, ?)
-            """,
-            (
-                key_id,
-                key_row["name"],
-                user_id,
-                f"{user['full_name']} запросил(а) возврат ключа «{key_row['name']}»",
-                ts,
-            ),
-        )
+        if require_confirm:
+            await db.execute("UPDATE keys SET status = 'pending_return' WHERE id = ?", (key_id,))
+            cur_ret = await db.execute(
+                """
+                INSERT INTO return_requests (key_id, user_id, return_place, status, verified_by_admin, created_at)
+                VALUES (?, ?, ?, 'pending', 0, ?)
+                """,
+                (key_id, user_id, clean_place, ts),
+            )
+            ret_id = cur_ret.lastrowid
+            await db.execute(
+                """
+                INSERT INTO audit_logs (key_id, key_name_snapshot, actor_user_id, action, details, created_at)
+                VALUES (?, ?, ?, 'return_request', ?, ?)
+                """,
+                (
+                    key_id,
+                    key_row["name"],
+                    user_id,
+                    f"{user['full_name']} запросил(а) возврат ключа «{key_row['name']}» ({place_txt})",
+                    ts,
+                ),
+            )
+        else:
+            await db.execute(
+                "UPDATE keys SET status = 'available', current_holder_id = NULL, acquired_via = 'pickup', issued_at = NULL, pickup_confirmed = 1, pickup_confirmed_at = NULL WHERE id = ?",
+                (key_id,),
+            )
+            cur_ret = await db.execute(
+                """
+                INSERT INTO return_requests (key_id, user_id, return_place, status, verified_by_admin, created_at, resolved_at)
+                VALUES (?, ?, ?, 'confirmed', 0, ?, ?)
+                """,
+                (key_id, user_id, clean_place, ts, ts),
+            )
+            ret_id = cur_ret.lastrowid
+            await db.execute(
+                """
+                INSERT INTO audit_logs (key_id, key_name_snapshot, actor_user_id, action, details, created_at)
+                VALUES (?, ?, ?, 'return_self', ?, ?)
+                """,
+                (
+                    key_id,
+                    key_row["name"],
+                    user_id,
+                    f"{user['full_name']} сдал(а) ключ «{key_row['name']}» ({place_txt})",
+                    ts,
+                ),
+            )
         await db.commit()
     finally:
         await db.close()
@@ -834,14 +879,30 @@ async def request_return(user_id: int, key_id: int) -> dict[str, Any]:
         username=user["telegram_username"],
         ts=ts,
         exclude_chat_ids=[user["telegram_id"]],
+        return_place_label=place_txt,
+        instant_released=not require_confirm,
     )
-    await realtime_manager.broadcast_event(
-        "return_request",
-        f"Заявка на возврат: «{key_row['name']}»",
-        f"{user['full_name']} запросил(а) подтверждение возврата",
-        key_name=key_row["name"],
-    )
-    return {"return_id": ret_id, "key_name": key_row["name"]}
+    if require_confirm:
+        await realtime_manager.broadcast_event(
+            "return_request",
+            f"Заявка на возврат: «{key_row['name']}»",
+            f"{user['full_name']} — {place_txt}",
+            key_name=key_row["name"],
+        )
+    else:
+        await realtime_manager.broadcast_event(
+            "return_self",
+            f"Ключ сдан: «{key_row['name']}»",
+            f"{user['full_name']} — {place_txt}",
+            key_name=key_row["name"],
+        )
+    return {
+        "return_id": ret_id,
+        "key_name": key_row["name"],
+        "instant": not require_confirm,
+        "return_place": clean_place,
+        "return_place_label": place_txt,
+    }
 
 
 async def resolve_return(
@@ -875,11 +936,11 @@ async def resolve_return(
 
         if confirm:
             await db.execute(
-                "UPDATE return_requests SET status = 'confirmed', admin_user_id = ?, resolved_at = ? WHERE id = ?",
+                "UPDATE return_requests SET status = 'confirmed', verified_by_admin = 1, admin_user_id = ?, resolved_at = ? WHERE id = ?",
                 (admin_user_id, ts, return_id),
             )
             await db.execute(
-                "UPDATE keys SET status = 'available', current_holder_id = NULL, acquired_via = 'pickup', issued_at = NULL WHERE id = ?",
+                "UPDATE keys SET status = 'available', current_holder_id = NULL, acquired_via = 'pickup', issued_at = NULL, pickup_confirmed = 1, pickup_confirmed_at = NULL WHERE id = ?",
                 (rr["key_id"],),
             )
             action = "return_confirm"
@@ -995,7 +1056,7 @@ async def admin_force_return(
             raise BusinessError("Ключ уже свободен.")
 
         await db.execute(
-            "UPDATE return_requests SET status = 'confirmed', resolved_at = ? WHERE key_id = ? AND status = 'pending'",
+            "UPDATE return_requests SET status = 'confirmed', verified_by_admin = 1, resolved_at = ? WHERE key_id = ? AND status = 'pending'",
             (ts, key_id),
         )
         await db.execute(
@@ -1003,7 +1064,7 @@ async def admin_force_return(
             (ts, key_id),
         )
         await db.execute(
-            "UPDATE keys SET status = 'available', current_holder_id = NULL, acquired_via = 'pickup', issued_at = NULL WHERE id = ?",
+            "UPDATE keys SET status = 'available', current_holder_id = NULL, acquired_via = 'pickup', issued_at = NULL, pickup_confirmed = 1, pickup_confirmed_at = NULL WHERE id = ?",
             (key_id,),
         )
         holder_name = k["holder_name"] or "—"
@@ -1053,6 +1114,62 @@ async def admin_force_return(
     return {"key_name": k["name"]}
 
 
+async def admin_confirm_pickup(
+    key_id: int,
+    admin_label: str = "Администратор (веб-панель)",
+) -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur_k = await db.execute(
+            """
+            SELECT k.*, u.full_name AS holder_name
+            FROM keys k
+            LEFT JOIN users u ON u.id = k.current_holder_id
+            WHERE k.id = ?
+            """,
+            (key_id,),
+        )
+        k = await cur_k.fetchone()
+        if not k:
+            await db.rollback()
+            raise BusinessError("Ключ не найден.")
+        if k["status"] not in ("issued", "pending_return"):
+            await db.rollback()
+            raise BusinessError("Ключ сейчас свободен — подтверждать взятие не нужно.")
+
+        await db.execute(
+            "UPDATE keys SET pickup_confirmed = 1, pickup_confirmed_at = ? WHERE id = ?",
+            (ts, key_id),
+        )
+        holder_name = k["holder_name"] or "Преподаватель"
+        await db.execute(
+            """
+            INSERT INTO audit_logs (key_id, key_name_snapshot, target_user_id, action, details, created_at)
+            VALUES (?, ?, ?, 'pickup_confirm', ?, ?)
+            """,
+            (
+                key_id,
+                k["name"],
+                k["current_holder_id"],
+                f"{admin_label} отметил(а) взятие ключа «{k['name']}» ({holder_name})",
+                ts,
+            ),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    await realtime_manager.broadcast_event(
+        "pickup_confirm",
+        f"Взятие отмечено: «{k['name']}»",
+        f"Держатель: {holder_name}",
+        key_name=k["name"],
+    )
+    return {"key_name": k["name"], "holder_name": holder_name}
+
+
 async def admin_issue_key(
     key_id: int,
     user_id: int,
@@ -1088,8 +1205,8 @@ async def admin_issue_key(
         via_mode = "transfer" if self_cnt >= 1 else "pickup"
 
         await db.execute(
-            "UPDATE keys SET status = 'issued', current_holder_id = ?, acquired_via = ?, issued_at = ? WHERE id = ?",
-            (user_id, via_mode, ts, key_id),
+            "UPDATE keys SET status = 'issued', current_holder_id = ?, acquired_via = ?, issued_at = ?, pickup_confirmed = 1, pickup_confirmed_at = ? WHERE id = ?",
+            (user_id, via_mode, ts, ts, key_id),
         )
         await db.execute(
             """
@@ -1134,6 +1251,7 @@ async def admin_issue_key(
         username=u["telegram_username"],
         ts=ts,
         exclude_chat_ids=[u["telegram_id"]],
+        self_pickup=False,
     )
     await realtime_manager.broadcast_event(
         "admin_issue",
@@ -1309,9 +1427,94 @@ async def list_pending_returns() -> list[dict[str, Any]]:
             ORDER BY rr.id ASC
             """
         )
-        return [dict(r) for r in await cur.fetchall()]
+        rows = [dict(r) for r in await cur.fetchall()]
+        for r in rows:
+            r["return_place_label"] = return_place_label(r.get("return_place"))
+        return rows
     finally:
         await db.close()
+
+
+async def list_unverified_returns(limit: int = 25) -> list[dict[str, Any]]:
+    db = await get_db()
+    try:
+        cur = await db.execute(
+            """
+            SELECT rr.*, k.name AS key_name, u.full_name AS holder_name, u.telegram_username AS holder_username
+            FROM return_requests rr
+            JOIN keys k ON k.id = rr.key_id
+            JOIN users u ON u.id = rr.user_id
+            WHERE rr.status = 'confirmed' AND rr.verified_by_admin = 0
+            ORDER BY rr.id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        rows = [dict(r) for r in await cur.fetchall()]
+        for r in rows:
+            r["return_place_label"] = return_place_label(r.get("return_place"))
+        return rows
+    finally:
+        await db.close()
+
+
+async def admin_verify_return(
+    return_id: int,
+    admin_user_id: int | None = None,
+    admin_label: str = "Администратор (веб-панель)",
+) -> dict[str, Any]:
+    ts = now_iso()
+    db = await get_db()
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur_rr = await db.execute(
+            """
+            SELECT rr.*, k.name AS key_name, u.full_name AS holder_name
+            FROM return_requests rr
+            JOIN keys k ON k.id = rr.key_id
+            JOIN users u ON u.id = rr.user_id
+            WHERE rr.id = ?
+            """,
+            (return_id,),
+        )
+        rr = await cur_rr.fetchone()
+        if not rr:
+            await db.rollback()
+            raise BusinessError("Запись о возврате не найдена.")
+        if rr["status"] != "confirmed":
+            await db.rollback()
+            raise BusinessError("Эту заявку ещё нужно подтвердить или отклонить в списке возвратов.")
+
+        await db.execute(
+            "UPDATE return_requests SET verified_by_admin = 1, admin_user_id = COALESCE(admin_user_id, ?) WHERE id = ?",
+            (admin_user_id, return_id),
+        )
+        place_txt = return_place_label(rr["return_place"])
+        await db.execute(
+            """
+            INSERT INTO audit_logs (key_id, key_name_snapshot, actor_user_id, target_user_id, action, details, created_at)
+            VALUES (?, ?, ?, ?, 'return_confirm', ?, ?)
+            """,
+            (
+                rr["key_id"],
+                rr["key_name"],
+                admin_user_id,
+                rr["user_id"],
+                f"{admin_label} проверил(а) ключ «{rr['key_name']}» после возврата ({rr['holder_name']} — {place_txt})",
+                ts,
+            ),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    await realtime_manager.broadcast_event(
+        "return_confirm",
+        f"Возврат проверен: «{rr['key_name']}»",
+        f"Сдал(а): {rr['holder_name']}",
+        key_name=rr["key_name"],
+    )
+    return {"key_name": rr["key_name"], "holder_name": rr["holder_name"]}
 
 
 async def send_eod_reminders(manual: bool = False) -> dict[str, Any]:
@@ -1748,7 +1951,11 @@ async def get_settings_dict() -> dict[str, str]:
         await db.close()
 
 
-async def update_settings(admin_chat_id: str, eod_reminder_time: str) -> dict[str, str]:
+async def update_settings(
+    admin_chat_id: str,
+    eod_reminder_time: str,
+    require_return_confirm: bool = True,
+) -> dict[str, str]:
     clean_time = eod_reminder_time.strip()
     parts = clean_time.split(":")
     if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
@@ -1757,6 +1964,7 @@ async def update_settings(admin_chat_id: str, eod_reminder_time: str) -> dict[st
     if not (0 <= hh <= 23 and 0 <= mm <= 59):
         raise BusinessError("Некорректное время (часы 00–23, минуты 00–59).")
     formatted_time = f"{hh:02d}:{mm:02d}"
+    confirm_val = "1" if require_return_confirm else "0"
 
     db = await get_db()
     try:
@@ -1767,6 +1975,10 @@ async def update_settings(admin_chat_id: str, eod_reminder_time: str) -> dict[st
         await db.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('eod_reminder_time', ?)",
             (formatted_time,),
+        )
+        await db.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('require_return_confirm', ?)",
+            (confirm_val,),
         )
         await db.commit()
     finally:

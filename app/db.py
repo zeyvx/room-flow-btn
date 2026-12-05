@@ -80,6 +80,8 @@ async def init_db() -> None:
                 current_holder_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
                 acquired_via TEXT NOT NULL CHECK(acquired_via IN ('pickup', 'transfer')) DEFAULT 'pickup',
                 issued_at TEXT,
+                pickup_confirmed INTEGER NOT NULL DEFAULT 1,
+                pickup_confirmed_at TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -98,7 +100,9 @@ async def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 key_id INTEGER NOT NULL REFERENCES keys(id) ON DELETE CASCADE,
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                return_place TEXT NOT NULL DEFAULT 'admin',
                 status TEXT NOT NULL CHECK(status IN ('pending', 'confirmed', 'rejected')) DEFAULT 'pending',
+                verified_by_admin INTEGER NOT NULL DEFAULT 0,
                 admin_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
                 created_at TEXT NOT NULL,
                 resolved_at TEXT
@@ -141,11 +145,22 @@ async def init_db() -> None:
         kcols = {r["name"] for r in await cur_kcols.fetchall()}
         if "acquired_via" not in kcols:
             await db.execute("ALTER TABLE keys ADD COLUMN acquired_via TEXT NOT NULL DEFAULT 'pickup'")
+        if "pickup_confirmed" not in kcols:
+            await db.execute("ALTER TABLE keys ADD COLUMN pickup_confirmed INTEGER NOT NULL DEFAULT 1")
+        if "pickup_confirmed_at" not in kcols:
+            await db.execute("ALTER TABLE keys ADD COLUMN pickup_confirmed_at TEXT")
 
         cur_tcols = await db.execute("PRAGMA table_info(transfer_requests)")
         tcols = {r["name"] for r in await cur_tcols.fetchall()}
         if "sender_confirmed" not in tcols:
             await db.execute("ALTER TABLE transfer_requests ADD COLUMN sender_confirmed INTEGER NOT NULL DEFAULT 1")
+
+        cur_rcols = await db.execute("PRAGMA table_info(return_requests)")
+        rcols = {r["name"] for r in await cur_rcols.fetchall()}
+        if "return_place" not in rcols:
+            await db.execute("ALTER TABLE return_requests ADD COLUMN return_place TEXT NOT NULL DEFAULT 'admin'")
+        if "verified_by_admin" not in rcols:
+            await db.execute("ALTER TABLE return_requests ADD COLUMN verified_by_admin INTEGER NOT NULL DEFAULT 0")
 
         # Enforce unique non-empty telegram_username when existing data permits
         try:
@@ -172,6 +187,9 @@ async def init_db() -> None:
         )
         await db.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('last_reminder_date', '')",
+        )
+        await db.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('require_return_confirm', '1')",
         )
 
         # Initial seed data on empty database

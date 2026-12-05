@@ -357,6 +357,8 @@
     pendingReturnsSection: document.getElementById("pending-returns-section"),
     confirmAllReturnsBtn: document.getElementById("confirm-all-returns-btn"),
     pendingReturnsTbody: document.getElementById("pending-returns-tbody"),
+    unverifiedReturnsSection: document.getElementById("unverified-returns-section"),
+    unverifiedReturnsTbody: document.getElementById("unverified-returns-tbody"),
     pendingTransfersSection: document.getElementById("pending-transfers-section"),
     pendingTransfersTbody: document.getElementById("pending-transfers-tbody"),
     keysOccupancyWrap: document.getElementById("keys-occupancy-wrap"),
@@ -399,6 +401,7 @@
     copyMyidBtn: document.getElementById("copy-myid-btn"),
     adminChatChips: document.getElementById("admin-chat-chips"),
     settingEodTime: document.getElementById("setting-eod-time"),
+    settingRequireReturnConfirm: document.getElementById("setting-require-return-confirm"),
     schedulePreviewBox: document.getElementById("schedule-preview-box"),
     testAdminChatBtn: document.getElementById("test-admin-chat-btn"),
     triggerEodBtn: document.getElementById("trigger-eod-btn"),
@@ -713,18 +716,36 @@
 
   const ACTION_META = {
     pickup: { label: "Взятие в боте", icon: "key", tone: "amber" },
+    pickup_confirm: { label: "Взятие отмечено", icon: "check-check", tone: "green" },
     admin_issue: { label: "Выдача из панели", icon: "send", tone: "amber" },
     transfer_request: { label: "Запрос передачи", icon: "arrow-left-right", tone: "blue" },
     transfer_accept: { label: "Передача завершена", icon: "check-circle", tone: "blue" },
     transfer_decline: { label: "Передача отклонена", icon: "x", tone: "red" },
     transfer_cancel: { label: "Передача отменена", icon: "x", tone: "neutral" },
     return_request: { label: "Запрос возврата", icon: "inbox", tone: "blue" },
+    return_self: { label: "Возврат (свободный)", icon: "check-circle", tone: "green" },
     return_confirm: { label: "Возврат подтверждён", icon: "check-circle", tone: "green" },
     return_reject: { label: "Возврат отклонён", icon: "alert-circle", tone: "red" },
     admin_force_return: { label: "Закрыто админом", icon: "rotate-ccw", tone: "green" },
     reminder: { label: "Напоминание", icon: "bell", tone: "amber" },
     user_deleted: { label: "Удаление сотрудника", icon: "trash", tone: "red" },
   };
+
+  const RETURN_PLACE_LABELS = {
+    admin: "Передан администратору",
+    guard: "На вахте / у охраны",
+    keybox: "В ключнице (никого нет)",
+  };
+
+  function makePlaceBadge(item) {
+    const place = (item && item.return_place) || "admin";
+    const text = (item && item.return_place_label) || RETURN_PLACE_LABELS[place] || RETURN_PLACE_LABELS.admin;
+    const iconName = place === "guard" ? "shield" : place === "keybox" ? "key" : "user-check";
+    const badge = el("span", "place-badge");
+    badge.appendChild(svgIcon(iconName, 13));
+    badge.appendChild(document.createTextNode(text));
+    return badge;
+  }
 
   function actionLabel(action) {
     return (ACTION_META[action] && ACTION_META[action].label) || action;
@@ -825,7 +846,13 @@
   }
 
   function renderKeysTab() {
-    const { keys, pending_returns, pending_transfers = [], audit_logs } = state.dashboard;
+    const {
+      keys,
+      pending_returns = [],
+      unverified_returns = [],
+      pending_transfers = [],
+      audit_logs,
+    } = state.dashboard;
     const total = keys.length;
     const avail = keys.filter((k) => k.status === "available").length;
     const issued = keys.filter((k) => k.status === "issued").length;
@@ -909,6 +936,10 @@
         tdUser.appendChild(pWrap);
         tr.appendChild(tdUser);
 
+        const tdPlace = el("td");
+        tdPlace.appendChild(makePlaceBadge(rr));
+        tr.appendChild(tdPlace);
+
         tr.appendChild(el("td", "mono", `${formatTs(rr.created_at)} (${formatElapsedTime(rr.created_at)})`));
 
         const tdAct = el("td", "col-right");
@@ -928,6 +959,45 @@
     } else {
       els.pendingReturnsSection.classList.add("hidden");
       els.confirmAllReturnsBtn.classList.add("hidden");
+    }
+
+    // Unverified returns (free-return mode queue)
+    clearNode(els.unverifiedReturnsTbody);
+    if (unverified_returns.length > 0) {
+      els.unverifiedReturnsSection.classList.remove("hidden");
+      for (const ur of unverified_returns) {
+        const tr = el("tr");
+        const tdKey = el("td");
+        tdKey.appendChild(makeRoomChip(ur.key_name, ur.key_id));
+        tr.appendChild(tdKey);
+
+        const tdUser = el("td");
+        const pWrap = el("div", "person-cell");
+        pWrap.appendChild(makeAvatar(ur.holder_name));
+        const pInfo = el("div");
+        pInfo.appendChild(el("div", "cell-primary", ur.holder_name));
+        if (ur.holder_username) {
+          pInfo.appendChild(el("div", "cell-sub mono", "@" + ur.holder_username));
+        }
+        pWrap.appendChild(pInfo);
+        tdUser.appendChild(pWrap);
+        tr.appendChild(tdUser);
+
+        const tdPlace = el("td");
+        tdPlace.appendChild(makePlaceBadge(ur));
+        tr.appendChild(tdPlace);
+
+        tr.appendChild(el("td", "mono", `${formatTs(ur.created_at)} (${formatElapsedTime(ur.created_at)})`));
+
+        const tdAct = el("td", "col-right");
+        const verifyBtn = makeButton("btn btn-secondary btn-sm", "check-check", "Проверено");
+        verifyBtn.addEventListener("click", () => handleVerifyReturn(ur.id, verifyBtn));
+        tdAct.appendChild(verifyBtn);
+        tr.appendChild(tdAct);
+        els.unverifiedReturnsTbody.appendChild(tr);
+      }
+    } else {
+      els.unverifiedReturnsSection.classList.add("hidden");
     }
 
     // Active transfers
@@ -1089,6 +1159,9 @@
         const via = k.acquired_via === "transfer" ? "передан" : "на руках";
         const elapsed = formatElapsedTime(k.issued_at);
         const subParts = [via, elapsed];
+        if (k.status === "issued" && Number(k.pickup_confirmed) === 0) {
+          subParts.push("не отмечено");
+        }
         if (k.pending_transfer_to_name) {
           subParts.push("→ " + k.pending_transfer_to_name);
         }
@@ -1118,6 +1191,11 @@
         rejBtn.addEventListener("click", () => handleReturnAction(k.pending_return_id, false, rejBtn));
         leftActs.appendChild(rejBtn);
       } else if (k.status === "issued") {
+        if (Number(k.pickup_confirmed) === 0) {
+          const ackBtn = makeButton("btn btn-secondary btn-xs", "check-check", "Отметить", "Необязательно: подтвердить взятие ключа");
+          ackBtn.addEventListener("click", () => handleConfirmPickup(k.id, ackBtn));
+          leftActs.appendChild(ackBtn);
+        }
         const remindBtn = makeButton("btn btn-secondary btn-xs", "bell", "Напомнить", "Отправить напоминание в Telegram");
         remindBtn.addEventListener("click", () => handleRemindKey(k.id, remindBtn));
         leftActs.appendChild(remindBtn);
@@ -1161,6 +1239,9 @@
 
       const tdStatus = el("td");
       tdStatus.appendChild(statusTagFor(k));
+      if (k.status === "issued" && Number(k.pickup_confirmed) === 0) {
+        tdStatus.appendChild(el("div", "cell-sub", "взятие не отмечено"));
+      }
       tr.appendChild(tdStatus);
 
       const tdHolder = el("td");
@@ -1200,6 +1281,11 @@
         rejBtn.addEventListener("click", () => handleReturnAction(k.pending_return_id, false, rejBtn));
         wrap.appendChild(rejBtn);
       } else if (k.status === "issued") {
+        if (Number(k.pickup_confirmed) === 0) {
+          const ackBtn = makeButton("btn btn-secondary btn-sm", "check-check", "Отметить", "Необязательно: подтвердить взятие ключа");
+          ackBtn.addEventListener("click", () => handleConfirmPickup(k.id, ackBtn));
+          wrap.appendChild(ackBtn);
+        }
         const remindBtn = makeButton("btn btn-secondary btn-sm", "bell", "Напомнить", "Напомнить держателю в Telegram");
         remindBtn.addEventListener("click", () => handleRemindKey(k.id, remindBtn));
         wrap.appendChild(remindBtn);
@@ -1736,6 +1822,9 @@
     if (document.activeElement !== els.settingEodTime) {
       els.settingEodTime.value = eodTime;
     }
+    if (els.settingRequireReturnConfirm && document.activeElement !== els.settingRequireReturnConfirm) {
+      els.settingRequireReturnConfirm.checked = (settings && settings.require_return_confirm) !== "0";
+    }
     renderAdminChatChips();
     syncScheduleControls();
 
@@ -1871,6 +1960,11 @@
     if (k.access_level === "restricted") {
       statusRow.appendChild(el("span", "status-tag status-restricted", "Спецключ"));
     }
+    if (k.status === "issued" && Number(k.pickup_confirmed) === 0) {
+      statusRow.appendChild(el("span", "status-tag status-unconfirmed", "Взятие не отмечено"));
+    } else if (k.status === "issued" && k.pickup_confirmed_at) {
+      statusRow.appendChild(el("span", "cell-sub mono", "Отмечено: " + formatTs(k.pickup_confirmed_at)));
+    }
     if (k.issued_at) {
       statusRow.appendChild(el("span", "cell-sub mono", "Выдан: " + formatTs(k.issued_at)));
     }
@@ -1944,6 +2038,11 @@
       actSec.appendChild(row);
     } else if (k.status === "issued") {
       const row = el("div", "drawer-actions-row");
+      if (Number(k.pickup_confirmed) === 0) {
+        const ackBtn = makeButton("btn btn-primary btn-sm", "check-check", "Подтвердить взятие");
+        ackBtn.addEventListener("click", () => handleConfirmPickup(k.id, ackBtn));
+        row.appendChild(ackBtn);
+      }
       const remBtn = makeButton("btn btn-secondary btn-sm", "bell", "Напомнить в Telegram");
       remBtn.addEventListener("click", () => handleRemindKey(k.id, remBtn));
       const forceBtn = makeButton("btn btn-secondary btn-sm", "rotate-ccw", "Закрыть выдачу");
@@ -2036,6 +2135,30 @@
         showToast(
           (confirm ? "Возврат подтверждён, преподаватель уведомлён в боте: " : "Возврат отклонён: ") + res.key_name
         );
+        await loadDashboard();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
+
+  async function handleConfirmPickup(keyId, btn) {
+    await withButtonLoading(btn, async () => {
+      try {
+        const res = await apiFetch(`/api/keys/${keyId}/confirm-pickup`, { method: "POST" });
+        showToast(`Взятие ключа «${res.key_name}» отмечено.`);
+        await loadDashboard();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  }
+
+  async function handleVerifyReturn(returnId, btn) {
+    await withButtonLoading(btn, async () => {
+      try {
+        const res = await apiFetch(`/api/returns/${returnId}/verify`, { method: "POST" });
+        showToast(`Возврат ключа «${res.key_name}» отмечен как проверенный.`);
         await loadDashboard();
       } catch (err) {
         showToast(err.message, true);
@@ -2689,6 +2812,7 @@
           body: JSON.stringify({
             admin_chat_id: els.settingAdminChat.value,
             eod_reminder_time: els.settingEodTime.value,
+            require_return_confirm: els.settingRequireReturnConfirm ? Boolean(els.settingRequireReturnConfirm.checked) : true,
           }),
         });
         showToast("Настройки сохранены.");

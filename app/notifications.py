@@ -191,12 +191,19 @@ async def notify_admin_pickup(
     username: str | None,
     ts: str,
     exclude_chat_ids: Iterable[int | None] | None = None,
+    self_pickup: bool = True,
 ) -> None:
+    note = (
+        "\n\n<i>Ключ взят преподавателем без ожидания; отметку «Подтвердить взятие» можно поставить в панели при необходимости.</i>"
+        if self_pickup
+        else ""
+    )
     text = (
         "🔑 <b>Выдача ключа</b>\n\n"
         f"• <b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
         f"• <b>Получил(а):</b> {_format_user_line(user_name, username)}\n"
         f"• <b>Время:</b> <code>{html.escape(format_short_time(ts))}</code>"
+        f"{note}"
     )
     await _record_and_send_admin(
         "pickup",
@@ -237,17 +244,26 @@ async def notify_admin_return_request(
     username: str | None,
     ts: str,
     exclude_chat_ids: Iterable[int | None] | None = None,
+    return_place_label: str = "Передан администратору",
+    instant_released: bool = False,
 ) -> None:
+    header = "🗝 <b>Ключ сдан (свободный режим)</b>" if instant_released else "📥 <b>Запрос на возврат ключа</b>"
+    hint = (
+        "<i>Ключ уже освобождён в системе. Отметьте проверку в веб-панели при необходимости.</i>"
+        if instant_released
+        else "<i>Проверьте ключ в указанном месте и подтвердите или отклоните возврат в веб-панели.</i>"
+    )
     text = (
-        "📥 <b>Запрос на возврат ключа</b>\n\n"
+        f"{header}\n\n"
         f"• <b>Ключ:</b> <code>{html.escape(key_name)}</code>\n"
-        f"• <b>Сдаёт:</b> {_format_user_line(user_name, username)}\n"
+        f"• <b>Сдал(а):</b> {_format_user_line(user_name, username)}\n"
+        f"• <b>Где ключ:</b> {html.escape(return_place_label)}\n"
         f"• <b>Заявка №{return_id}:</b> <code>{html.escape(format_short_time(ts))}</code>\n\n"
-        "<i>Подтвердите или отклоните возврат в веб-панели администратора RoomFlow.</i>"
+        f"{hint}"
     )
     await _record_and_send_admin(
         "return_request",
-        f"Запрос возврата: {key_name}",
+        f"{'Сдача ключа' if instant_released else 'Запрос возврата'}: {key_name}",
         text,
         exclude_chat_ids=exclude_chat_ids,
     )

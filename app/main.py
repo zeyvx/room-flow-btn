@@ -32,8 +32,10 @@ from app.scheduler import eod_reminder_loop
 from app.services import (
     BusinessError,
     admin_cancel_transfer,
+    admin_confirm_pickup,
     admin_force_return,
     admin_issue_key,
+    admin_verify_return,
     create_key,
     create_user,
     delete_key,
@@ -45,6 +47,7 @@ from app.services import (
     list_keys_with_holders,
     list_pending_returns,
     list_pending_transfers,
+    list_unverified_returns,
     list_users,
     regenerate_user_bind_code,
     remind_key_holder,
@@ -169,6 +172,7 @@ class UserUpdatePayload(BaseModel):
 class SettingsPayload(BaseModel):
     admin_chat_id: str = ""
     eod_reminder_time: str = "19:00"
+    require_return_confirm: bool = True
 
 
 class IssueKeyPayload(BaseModel):
@@ -238,6 +242,7 @@ async def dashboard(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str
     keys = await list_keys_with_holders()
     users = await list_users()
     pending_returns = await list_pending_returns()
+    unverified_returns = await list_unverified_returns()
     pending_transfers = await list_pending_transfers()
     audit_logs = await list_audit_logs(limit=60)
     notifications = await list_admin_notifications(limit=30)
@@ -247,6 +252,7 @@ async def dashboard(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str
         "keys": keys,
         "users": users,
         "pending_returns": pending_returns,
+        "unverified_returns": unverified_returns,
         "pending_transfers": pending_transfers,
         "audit_logs": audit_logs,
         "notifications": notifications,
@@ -291,6 +297,14 @@ async def api_force_return(key_id: int, _admin: dict[str, Any] = Depends(require
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/keys/{key_id}/confirm-pickup")
+async def api_confirm_pickup(key_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return await admin_confirm_pickup(key_id)
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/keys/{key_id}/issue")
 async def api_issue_key(
     key_id: int, payload: IssueKeyPayload, _admin: dict[str, Any] = Depends(require_admin)
@@ -329,6 +343,14 @@ async def api_confirm_return(return_id: int, _admin: dict[str, Any] = Depends(re
 async def api_reject_return(return_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     try:
         return await resolve_return(return_id, confirm=False)
+    except BusinessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/returns/{return_id}/verify")
+async def api_verify_return(return_id: int, _admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        return await admin_verify_return(return_id)
     except BusinessError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -418,7 +440,11 @@ async def api_update_settings(
     payload: SettingsPayload, _admin: dict[str, Any] = Depends(require_admin)
 ) -> dict[str, str]:
     try:
-        return await update_settings(payload.admin_chat_id, payload.eod_reminder_time)
+        return await update_settings(
+            payload.admin_chat_id,
+            payload.eod_reminder_time,
+            require_return_confirm=payload.require_return_confirm,
+        )
     except BusinessError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

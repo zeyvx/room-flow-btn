@@ -1770,6 +1770,45 @@ html.dark .avatar-tone-5 { background: rgba(148, 163, 184, 0.2); color: #cbd5e1;
   cursor: pointer;
 }
 
+.setting-toggle-box {
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.setting-toggle-box input[type="checkbox"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.setting-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.place-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.status-unconfirmed {
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
 .form-actions {
   display: flex;
   align-items: center;

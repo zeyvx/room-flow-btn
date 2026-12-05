@@ -148,11 +148,38 @@
                   <tr>
                     <th>Ключ</th>
                     <th>Сдаёт преподаватель</th>
+                    <th>Где оставлен</th>
                     <th>Запрос отправлен</th>
                     <th class="col-right">Решение</th>
                   </tr>
                 </thead>
                 <tbody id="pending-returns-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="unverified-returns-section" class="section-block hidden">
+            <div class="section-header">
+              <div class="section-title-group">
+                <span class="section-icon-badge tone-green" data-icon="check-check"></span>
+                <div>
+                  <h2 class="section-title">Возвраты в свободном режиме (на проверке)</h2>
+                  <p class="section-desc">Ключи уже освобождены для выдачи — при необходимости отметьте, что ключ физически на месте.</p>
+                </div>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Ключ</th>
+                    <th>Кто сдал</th>
+                    <th>Где оставлен</th>
+                    <th>Время сдачи</th>
+                    <th class="col-right">Отметка</th>
+                  </tr>
+                </thead>
+                <tbody id="unverified-returns-tbody"></tbody>
               </table>
             </div>
           </div>
@@ -346,12 +373,14 @@
                 <select id="audit-action-filter" class="input input-sm">
                   <option value="">Все операции</option>
                   <option value="pickup">Взятие в боте</option>
+                  <option value="pickup_confirm">Взятие отмечено</option>
                   <option value="admin_issue">Выдача из веб-панели</option>
                   <option value="transfer_request">Запрос передачи</option>
                   <option value="transfer_accept">Передача подтверждена</option>
                   <option value="transfer_decline">Передача отклонена</option>
                   <option value="transfer_cancel">Передача отменена</option>
                   <option value="return_request">Запрос возврата</option>
+                  <option value="return_self">Возврат (свободный)</option>
                   <option value="return_confirm">Возврат подтверждён</option>
                   <option value="return_reject">Возврат отклонён</option>
                   <option value="admin_force_return">Закрыто админом</option>
@@ -468,6 +497,16 @@
                         <button type="button" class="preset-btn" data-eod-preset="21:00">21:00</button>
                       </div>
                     </div>
+                  </div>
+
+                  <div class="form-row">
+                    <label class="checkbox-row setting-toggle-box" for="setting-require-return-confirm">
+                      <input id="setting-require-return-confirm" type="checkbox" checked />
+                      <span class="setting-toggle-text">
+                        <strong>Требовать подтверждение возврата администратором</strong>
+                        <span class="field-hint">Если выключить (когда администратор не на месте), ключ освобождается сразу после выбора места сдачи в боте и появляется в списке «На проверке».</span>
+                      </span>
+                    </label>
                   </div>
 
                   <div id="schedule-preview-box" class="schedule-preview"></div>
