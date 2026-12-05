@@ -367,12 +367,6 @@
     unverifiedReturnsTbody: document.getElementById("unverified-returns-tbody"),
     pendingTransfersSection: document.getElementById("pending-transfers-section"),
     pendingTransfersTbody: document.getElementById("pending-transfers-tbody"),
-    keysOccupancyWrap: document.getElementById("keys-occupancy-wrap"),
-    keysOccupancySummary: document.getElementById("keys-occupancy-summary"),
-    occAvail: document.getElementById("occ-avail"),
-    occIssued: document.getElementById("occ-issued"),
-    occPending: document.getElementById("occ-pending"),
-    keysOccupancyLegend: document.getElementById("keys-occupancy-legend"),
     keysGrid: document.getElementById("keys-grid"),
     keysTableWrap: document.getElementById("keys-table-wrap"),
     keysTbody: document.getElementById("keys-tbody"),
@@ -562,7 +556,7 @@
   function connectWebSocket() {
     if (!state.token) return;
     closeWebSocket();
-    setWsUi(false, "Подключение");
+    setWsUi(false, "Подключение...");
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(state.token)}`;
@@ -571,7 +565,7 @@
 
     ws.onopen = () => {
       state.wsRetryDelay = 1500;
-      setWsUi(true, "Live");
+      setWsUi(true, "Автообновление вкл.");
       state.wsPingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send("ping");
@@ -609,7 +603,7 @@
         logout();
         return;
       }
-      setWsUi(false, "Переподключение");
+      setWsUi(false, "Переподключение...");
       state.wsReconnectTimer = setTimeout(() => {
         state.wsRetryDelay = Math.min(5000, state.wsRetryDelay + 1000);
         connectWebSocket();
@@ -617,7 +611,7 @@
     };
 
     ws.onerror = () => {
-      setWsUi(false, "Переподключение");
+      setWsUi(false, "Переподключение...");
     };
   }
 
@@ -648,16 +642,16 @@
       const info = await apiFetch("/api/auth/status");
       authNeedsSetup = Boolean(info.needs_setup);
       if (authNeedsSetup) {
-        els.authTitle.textContent = "Первичная настройка администратора";
+        els.authTitle.textContent = "Первый вход: придумайте пароль";
         els.authSubtitle.textContent =
-          "Задайте пароль администратора для входа в веб-панель (или укажите ADMIN_PASSCODE на сервере).";
-        els.authLabel.textContent = "Новый пароль (минимум 4 символа)";
-        els.authSubmit.textContent = "Создать пароль и войти";
+          "Этот пароль понадобится, чтобы открывать панель администратора.";
+        els.authLabel.textContent = "Новый пароль (от 4 символов)";
+        els.authSubmit.textContent = "Сохранить пароль и войти";
       } else {
-        els.authTitle.textContent = "Вход в панель администратора";
-        els.authSubtitle.textContent = "Управление ключами, подтверждение возвратов и контроль доступа сотрудников.";
+        els.authTitle.textContent = "Вход для администратора";
+        els.authSubtitle.textContent = "Выдача и приём ключей, список сотрудников и история за любой день.";
         els.authLabel.textContent = "Пароль администратора";
-        els.authSubmit.textContent = "Войти в систему";
+        els.authSubmit.textContent = "Войти";
       }
     } catch (err) {
       els.authError.textContent = err.message;
@@ -716,11 +710,11 @@
     }
 
     if (data.bot && data.bot.running) {
-      els.botSummary.textContent = "Telegram-бот активен: @" + (data.bot.username || "bot");
+      els.botSummary.textContent = "Бот работает: @" + (data.bot.username || "bot");
     } else if (data.bot && data.bot.configured) {
-      els.botSummary.textContent = "Telegram-бот: ошибка подключения";
+      els.botSummary.textContent = "Бот не отвечает (проверьте токен)";
     } else {
-      els.botSummary.textContent = "Telegram-бот: токен не задан";
+      els.botSummary.textContent = "Бот пока не подключён";
     }
 
     const safeRun = (fn) => {
@@ -887,10 +881,10 @@
     clearNode(els.kpiStrip);
     const pctOf = (n) => (total > 0 ? Math.round((n / total) * 100) : 0);
     const metrics = [
-      { filter: "all", label: "Всего ключей", val: total, sub: "Полный фонд аудиторий", icon: "door-open", tone: "primary", pct: total > 0 ? 100 : 0 },
-      { filter: "available", label: "Свободны", val: avail, sub: `${pctOf(avail)}% готовы к выдаче`, icon: "check-circle", tone: "green", pct: pctOf(avail) },
+      { filter: "all", label: "Всего ключей", val: total, sub: "Все аудитории и комнаты", icon: "door-open", tone: "primary", pct: total > 0 ? 100 : 0 },
+      { filter: "available", label: "Свободны", val: avail, sub: `${pctOf(avail)}% можно выдать`, icon: "check-circle", tone: "green", pct: pctOf(avail) },
       { filter: "issued", label: "На руках", val: issued, sub: `${pctOf(issued)}% у преподавателей`, icon: "key", tone: "amber", pct: pctOf(issued) },
-      { filter: "pending_return", label: "На возврате", val: pend, sub: pend > 0 ? "Ждут подтверждения" : "Очередь пуста", icon: "inbox", tone: "blue", pct: pctOf(pend) },
+      { filter: "pending_return", label: "На возврате", val: pend, sub: pend > 0 ? "Ждут нажатия «Принять»" : "Возвратов нет", icon: "inbox", tone: "blue", pct: pctOf(pend) },
     ];
     metrics.forEach((m, idx) => {
       els.kpiStrip.appendChild(
@@ -906,38 +900,6 @@
         )
       );
     });
-
-    // Occupancy stacked progress bar + clickable legend
-    if (total > 0) {
-      els.keysOccupancyWrap.classList.remove("hidden");
-      els.occAvail.style.width = ((avail / total) * 100).toFixed(1) + "%";
-      els.occIssued.style.width = ((issued / total) * 100).toFixed(1) + "%";
-      els.occPending.style.width = ((pend / total) * 100).toFixed(1) + "%";
-      const pctBusy = Math.round(((issued + pend) / total) * 100);
-      els.keysOccupancySummary.textContent = `Свободно ${avail} · Занято ${issued + pend} (${pctBusy}%)`;
-
-      clearNode(els.keysOccupancyLegend);
-      const legendItems = [
-        { flt: "available", label: `Свободны (${avail})`, color: "#16a34a" },
-        { flt: "issued", label: `На руках (${issued})`, color: "#d97706" },
-        { flt: "pending_return", label: `На возврате (${pend})`, color: "#2563eb" },
-      ];
-      for (const item of legendItems) {
-        const lBtn = el("button", "occ-legend-btn");
-        lBtn.type = "button";
-        if (state.keyFilter === item.flt) lBtn.classList.add("active");
-        const sw = el("span", "occ-legend-swatch");
-        sw.style.background = item.color;
-        lBtn.appendChild(sw);
-        lBtn.appendChild(document.createTextNode(item.label));
-        lBtn.addEventListener("click", () => {
-          setKeyFilter(state.keyFilter === item.flt ? "all" : item.flt);
-        });
-        els.keysOccupancyLegend.appendChild(lBtn);
-      }
-    } else {
-      els.keysOccupancyWrap.classList.add("hidden");
-    }
 
     // Pending returns
     clearNode(els.pendingReturnsTbody);
@@ -970,10 +932,10 @@
 
         const tdAct = el("td", "col-right");
         const wrap = el("div", "row-actions");
-        const btnConfirm = makeButton("btn btn-primary btn-sm", "check", "Подтвердить возврат");
+        const btnConfirm = makeButton("btn btn-primary btn-sm", "check", "Принять ключ");
         btnConfirm.addEventListener("click", () => handleReturnAction(rr.id, true, btnConfirm));
 
-        const btnReject = makeButton("btn btn-danger btn-sm", "x", "Отклонить");
+        const btnReject = makeButton("btn btn-danger btn-sm", "x", "Не сдан");
         btnReject.addEventListener("click", () => handleReturnAction(rr.id, false, btnReject));
 
         wrap.appendChild(btnConfirm);
@@ -1204,17 +1166,17 @@
         holder.appendChild(makeAvatar(k.holder_name));
         const hInfo = el("div");
         hInfo.appendChild(el("div", "cell-primary", k.holder_name));
-        const via = k.acquired_via === "transfer" ? "передан" : "на руках";
+        const via = k.acquired_via === "transfer" ? "получил от коллеги" : "взял сам";
         const elapsed = formatElapsedTime(k.issued_at);
-        const subParts = [via, elapsed];
+        const subParts = [via, elapsed === "только что" ? "только что" : elapsed + " назад"];
         if (k.status === "issued" && Number(k.pickup_confirmed) === 0) {
-          subParts.push("не отмечено");
+          subParts.push("не подтверждено");
         }
         if (k.pending_transfer_to_name) {
           subParts.push(
             k.pending_transfer_initiated_by === "recipient"
-              ? "запрос от " + k.pending_transfer_to_name
-              : "→ " + k.pending_transfer_to_name
+              ? "просит " + k.pending_transfer_to_name
+              : "передаётся → " + k.pending_transfer_to_name
           );
         }
         hInfo.appendChild(el("div", "cell-sub mono", subParts.join(" · ")));
@@ -1223,7 +1185,7 @@
       } else {
         const freeSlot = el("div", "key-tile-free");
         freeSlot.appendChild(svgIcon("check-circle", 14));
-        freeSlot.appendChild(document.createTextNode("В ключнице · готов к выдаче"));
+        freeSlot.appendChild(document.createTextNode("Ключ на месте — можно выдать"));
         tile.appendChild(freeSlot);
       }
 
@@ -1231,20 +1193,20 @@
       const leftActs = el("div", "key-tile-actions");
 
       if (k.status === "available") {
-        const issueBtn = makeButton("btn btn-primary btn-xs", "send", "Выдать");
+        const issueBtn = makeButton("btn btn-primary btn-xs", "send", "Выдать ключ");
         issueBtn.addEventListener("click", () => openIssueModal(k.id, null));
         leftActs.appendChild(issueBtn);
       } else if (k.status === "pending_return" && k.pending_return_id) {
-        const confirmBtn = makeButton("btn btn-primary btn-xs", "check", "Принять");
+        const confirmBtn = makeButton("btn btn-primary btn-xs", "check", "Принять ключ");
         confirmBtn.addEventListener("click", () => handleReturnAction(k.pending_return_id, true, confirmBtn));
         leftActs.appendChild(confirmBtn);
 
-        const rejBtn = makeButton("btn btn-danger btn-xs", "x", null, "Отклонить возврат");
+        const rejBtn = makeButton("btn btn-danger btn-xs", "x", null, "Ключ не сдан (отклонить)");
         rejBtn.addEventListener("click", () => handleReturnAction(k.pending_return_id, false, rejBtn));
         leftActs.appendChild(rejBtn);
       } else if (k.status === "issued") {
         if (Number(k.pickup_confirmed) === 0) {
-          const ackBtn = makeButton("btn btn-secondary btn-xs", "check-check", "Отметить", "Необязательно: подтвердить взятие ключа");
+          const ackBtn = makeButton("btn btn-secondary btn-xs", "check-check", "Подтвердить", "Отметить, что ключ точно взяли");
           ackBtn.addEventListener("click", () => handleConfirmPickup(k.id, ackBtn));
           leftActs.appendChild(ackBtn);
         }
@@ -1252,13 +1214,13 @@
         remindBtn.addEventListener("click", () => handleRemindKey(k.id, remindBtn));
         leftActs.appendChild(remindBtn);
 
-        const forceBtn = makeButton("btn btn-secondary btn-xs", "rotate-ccw", "Закрыть", "Принудительно вернуть в базу");
+        const forceBtn = makeButton("btn btn-secondary btn-xs", "rotate-ccw", "Ключ вернули", "Отметить, что ключ уже сдан на место");
         forceBtn.addEventListener("click", () => handleForceReturn(k.id, k.name));
         leftActs.appendChild(forceBtn);
       }
 
       const rightActs = el("div", "key-tile-actions");
-      const editBtn = makeButton("btn btn-ghost btn-xs btn-icon-only", "pencil", null, "Редактировать ключ");
+      const editBtn = makeButton("btn btn-ghost btn-xs btn-icon-only", "pencil", null, "Изменить название или доступ");
       editBtn.addEventListener("click", () => openKeyModal(k));
       rightActs.appendChild(editBtn);
 
@@ -1285,14 +1247,14 @@
       const tdName = el("td");
       tdName.appendChild(makeRoomChip(k.name, k.id));
       if (k.access_level === "restricted") {
-        tdName.appendChild(el("div", "cell-sub", "Спецдоступ"));
+        tdName.appendChild(el("div", "cell-sub", "Спецкомната"));
       }
       tr.appendChild(tdName);
 
       const tdStatus = el("td");
       tdStatus.appendChild(statusTagFor(k));
       if (k.status === "issued" && Number(k.pickup_confirmed) === 0) {
-        tdStatus.appendChild(el("div", "cell-sub", "взятие не отмечено"));
+        tdStatus.appendChild(el("div", "cell-sub", "не подтверждено"));
       }
       tr.appendChild(tdStatus);
 
@@ -1302,15 +1264,15 @@
         wrap.appendChild(makeAvatar(k.holder_name));
         const info = el("div");
         info.appendChild(el("div", "cell-primary", k.holder_name));
-        const via = k.acquired_via === "transfer" ? "по передаче" : "взял сам";
-        const tgNote = k.holder_telegram_id ? (k.holder_username ? "@" + k.holder_username : "Telegram привязан") : "без Telegram";
+        const via = k.acquired_via === "transfer" ? "от коллеги" : "взял сам";
+        const tgNote = k.holder_telegram_id ? (k.holder_username ? "@" + k.holder_username : "есть Telegram") : "без Telegram";
         info.appendChild(el("div", "cell-sub", `${via} · ${tgNote}`));
         if (k.pending_transfer_to_name) {
           info.appendChild(
             el(
               "div",
               "cell-sub",
-              (k.pending_transfer_initiated_by === "recipient" ? "Запрос от " : "Передаётся → ") +
+              (k.pending_transfer_initiated_by === "recipient" ? "Просит " : "Передаётся → ") +
                 k.pending_transfer_to_name
             )
           );
@@ -1328,20 +1290,20 @@
       const wrap = el("div", "row-actions");
 
       if (k.status === "available") {
-        const issueBtn = makeButton("btn btn-primary btn-sm", "send", "Выдать");
+        const issueBtn = makeButton("btn btn-primary btn-sm", "send", "Выдать ключ");
         issueBtn.addEventListener("click", () => openIssueModal(k.id, null));
         wrap.appendChild(issueBtn);
       } else if (k.status === "pending_return" && k.pending_return_id) {
-        const confirmBtn = makeButton("btn btn-primary btn-sm", "check", "Принять");
+        const confirmBtn = makeButton("btn btn-primary btn-sm", "check", "Принять ключ");
         confirmBtn.addEventListener("click", () => handleReturnAction(k.pending_return_id, true, confirmBtn));
         wrap.appendChild(confirmBtn);
 
-        const rejBtn = makeButton("btn btn-danger btn-sm", "x", "Откл.");
+        const rejBtn = makeButton("btn btn-danger btn-sm", "x", "Не сдан");
         rejBtn.addEventListener("click", () => handleReturnAction(k.pending_return_id, false, rejBtn));
         wrap.appendChild(rejBtn);
       } else if (k.status === "issued") {
         if (Number(k.pickup_confirmed) === 0) {
-          const ackBtn = makeButton("btn btn-secondary btn-sm", "check-check", "Отметить", "Необязательно: подтвердить взятие ключа");
+          const ackBtn = makeButton("btn btn-secondary btn-sm", "check-check", "Подтвердить", "Отметить взятие ключа");
           ackBtn.addEventListener("click", () => handleConfirmPickup(k.id, ackBtn));
           wrap.appendChild(ackBtn);
         }
@@ -1349,12 +1311,12 @@
         remindBtn.addEventListener("click", () => handleRemindKey(k.id, remindBtn));
         wrap.appendChild(remindBtn);
 
-        const forceBtn = makeButton("btn btn-secondary btn-sm", "rotate-ccw", "Закрыть", "Принудительно вернуть в базу");
+        const forceBtn = makeButton("btn btn-secondary btn-sm", "rotate-ccw", "Ключ вернули", "Отметить, что ключ возвращён");
         forceBtn.addEventListener("click", () => handleForceReturn(k.id, k.name));
         wrap.appendChild(forceBtn);
       }
 
-      const editBtn = makeButton("btn btn-ghost btn-sm btn-icon-only", "pencil", null, "Редактировать");
+      const editBtn = makeButton("btn btn-ghost btn-sm btn-icon-only", "pencil", null, "Изменить");
       editBtn.addEventListener("click", () => openKeyModal(k));
       wrap.appendChild(editBtn);
 
@@ -1471,15 +1433,11 @@
       const tdTg = el("td");
       if (u.telegram_id) {
         tdTg.appendChild(el("div", "status-tag status-available", "Подключён"));
-        const subLine = [
-          u.telegram_username ? "@" + u.telegram_username : "",
-          "ID " + String(u.telegram_id),
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        tdTg.appendChild(el("div", "cell-sub mono", subLine));
+        if (u.telegram_username) {
+          tdTg.appendChild(el("div", "cell-sub mono", "@" + u.telegram_username));
+        }
       } else {
-        tdTg.appendChild(el("div", "cell-sub", "Не привязан"));
+        tdTg.appendChild(el("div", "cell-sub", "Пока не подключён"));
         if (u.telegram_username) {
           tdTg.appendChild(el("div", "cell-sub mono", "@" + u.telegram_username));
         }
@@ -1488,24 +1446,24 @@
 
       const tdBind = el("td");
       if (u.bind_code) {
-        tdBind.appendChild(el("div", "mono cell-primary", u.bind_code));
         const bindActions = el("div", "inline-actions");
-        const copyBtn = makeButton("btn btn-secondary btn-xs", "copy", "Копировать /start");
-        copyBtn.addEventListener("click", () => copyBindCommand(u.bind_code, copyBtn));
+        const copyBtn = makeButton("btn btn-secondary btn-sm", "copy", "Скопировать приглашение");
+        copyBtn.addEventListener("click", () => copyBindCommand(u.bind_code, copyBtn, botUsername));
         bindActions.appendChild(copyBtn);
 
         if (botUsername && !u.telegram_id && u.role === "teacher") {
-          const tgLink = el("a", "btn btn-ghost btn-xs");
+          const tgLink = el("a", "btn btn-ghost btn-sm");
           tgLink.href = `https://t.me/${encodeURIComponent(botUsername)}?start=${encodeURIComponent(u.bind_code)}`;
           tgLink.target = "_blank";
           tgLink.rel = "noopener noreferrer";
           const linkIc = el("span", "btn-icon");
           linkIc.appendChild(svgIcon("external-link", 13));
           tgLink.appendChild(linkIc);
-          tgLink.appendChild(el("span", "", "Открыть в боте"));
+          tgLink.appendChild(el("span", "", "Открыть"));
           bindActions.appendChild(tgLink);
         }
         tdBind.appendChild(bindActions);
+        tdBind.appendChild(el("div", "cell-sub mono", "Код: " + u.bind_code));
       } else {
         tdBind.textContent = "—";
       }
@@ -1516,14 +1474,14 @@
         el(
           "span",
           u.role === "admin" ? "status-tag status-pending" : "status-tag status-available",
-          u.role === "admin" ? "Администратор (веб)" : "Преподаватель (бот)"
+          u.role === "admin" ? "Администратор" : "Преподаватель"
         )
       );
       tdRole.appendChild(
         el(
           "div",
           "cell-sub",
-          u.can_access_restricted || u.role === "admin" ? "Спецключи: разрешено" : "Спецключи: нет"
+          u.can_access_restricted || u.role === "admin" ? "Все комнаты (вкл. спецдоступ)" : "Только обычные комнаты"
         )
       );
       tr.appendChild(tdRole);
@@ -1674,24 +1632,18 @@
 
   function makeCycleStatusTag(c) {
     if (c.status === "active") {
-      const tag = el("span", "status-tag status-issued");
-      tag.appendChild(el("span", "live-pulse-dot"));
-      tag.appendChild(document.createTextNode("На руках"));
-      return tag;
+      return el("span", "status-tag status-issued", "На руках");
     }
     if (c.status === "pending_return") {
-      const tag = el("span", "status-tag status-pending");
-      tag.appendChild(el("span", "live-pulse-dot"));
-      tag.appendChild(document.createTextNode("Ожидает возврата"));
-      return tag;
+      return el("span", "status-tag status-pending", "Ждёт приёма");
     }
     if (c.status === "returned") {
       return el("span", "status-tag status-available", "Сдан");
     }
     if (c.status === "returned_self") {
-      return el("span", "status-tag status-available", c.verified_by_admin ? "Сдан · проверен" : "Сдан (на проверке)");
+      return el("span", "status-tag status-available", c.verified_by_admin ? "Сдан · проверен" : "Сдан (проверить)");
     }
-    return el("span", "status-tag status-unconfirmed", "Закрыт админом");
+    return el("span", "status-tag status-unconfirmed", "Отмечен сданным");
   }
 
   function syncAuditPersonOptions(cycles, users) {
@@ -2142,7 +2094,7 @@
           remBtn.addEventListener("click", () => handleRemindKey(c.key_id, remBtn));
           rowActs.appendChild(remBtn);
 
-          const clsBtn = makeButton("btn btn-ghost btn-xs", "rotate-ccw", "Закрыть", "Закрыть выдачу принудительно");
+          const clsBtn = makeButton("btn btn-ghost btn-xs", "rotate-ccw", "Ключ вернули", "Отметить, что ключ возвращён");
           clsBtn.addEventListener("click", () => handleForceReturn(c.key_id, c.key_name));
           rowActs.appendChild(clsBtn);
         }
@@ -2409,8 +2361,8 @@
 
     // 1. Bot KPI Strip
     clearNode(els.botKpiStrip);
-    const botStatusVal = bot.running ? "Активен" : bot.configured ? "Ошибка" : "Выключен";
-    const botStatusSub = bot.running ? `@${bot.username || "bot"} · WS: ${ws_clients}` : "Проверьте TELEGRAM_BOT_TOKEN";
+    const botStatusVal = bot.running ? "Работает" : bot.configured ? "Ошибка" : "Выключен";
+    const botStatusSub = bot.running ? `@${bot.username || "bot"} на связи` : "Проверьте токен бота на сервере";
     const covPctKpi = teachers.length > 0 ? Math.round((boundTeachers.length / teachers.length) * 100) : 0;
     els.botKpiStrip.appendChild(
       buildKpiCard("bot_status", "Telegram-бот", botStatusVal, botStatusSub, "bot", false, () =>
@@ -2421,21 +2373,21 @@
     els.botKpiStrip.appendChild(
       buildKpiCard(
         "bot_eod",
-        "Автонапоминание",
+        "Напоминание вечером",
         eodTime,
-        `На руках: ${keys.filter((k) => k.status !== "available").length} ключ.`,
+        `Сейчас на руках: ${keys.filter((k) => k.status !== "available").length} ключ.`,
         "calendar-clock",
         false,
-        () => els.settingEodTime.focus(),
+        () => els.settingEodTime && els.settingEodTime.focus(),
         { tone: "primary", idx: 1 }
       )
     );
     els.botKpiStrip.appendChild(
       buildKpiCard(
         "bot_cov",
-        "Охват преподавателей",
+        "Подключено сотрудников",
         `${boundTeachers.length} / ${teachers.length}`,
-        boundTeachers.length === teachers.length ? "Все подключены к боту" : "Нажмите для списка без TG",
+        boundTeachers.length === teachers.length ? "Все подключены к боту" : "Нажмите, чтобы увидеть остальных",
         "user-check",
         false,
         () => {
@@ -2448,15 +2400,15 @@
     els.botKpiStrip.appendChild(
       buildKpiCard(
         "bot_notifs",
-        "Уведомления",
+        "Сообщений отправлено",
         notifications.length,
-        `В Telegram: ${deliveredTg} · В журнале: ${notifications.length - deliveredTg}`,
+        `В Telegram: ${deliveredTg} · Только здесь: ${notifications.length - deliveredTg}`,
         "bell",
         false,
         () => {
           state.notifDelivery = "all";
           state.notifType = "";
-          els.notifTypeFilter.value = "";
+          if (els.notifTypeFilter) els.notifTypeFilter.value = "";
           document.querySelectorAll("[data-notif-delivery]").forEach((b) => {
             b.classList.toggle("active", b.dataset.notifDelivery === "all");
           });
@@ -2473,21 +2425,21 @@
       els.botBeacon.classList.add("is-online");
       els.botHeroTitle.textContent = "@" + (bot.username || "bot");
       els.botHeroBadge.classList.add("status-available");
-      els.botHeroBadge.textContent = "Подключён";
-      els.botHeroSub.textContent = `Aiogram 3 polling активен · WebSocket-клиентов: ${ws_clients}`;
+      els.botHeroBadge.textContent = "Работает";
+      els.botHeroSub.textContent = "Бот отвечает преподавателям и присылает уведомления сразу.";
       els.botCopyLinkBtn.classList.remove("hidden");
     } else if (bot.configured) {
       els.botBeacon.classList.add("is-error");
-      els.botHeroTitle.textContent = "Ошибка Telegram-бота";
+      els.botHeroTitle.textContent = "Нет связи с ботом";
       els.botHeroBadge.classList.add("status-restricted");
       els.botHeroBadge.textContent = "Ошибка";
-      els.botHeroSub.textContent = bot.error || "Проверьте токен TELEGRAM_BOT_TOKEN";
+      els.botHeroSub.textContent = bot.error || "Проверьте токен Telegram-бота на сервере.";
       els.botCopyLinkBtn.classList.add("hidden");
     } else {
-      els.botHeroTitle.textContent = "Telegram-бот не настроен";
+      els.botHeroTitle.textContent = "Бот пока не подключён";
       els.botHeroBadge.classList.add("status-issued");
-      els.botHeroBadge.textContent = "Локальный режим";
-      els.botHeroSub.textContent = "Задайте TELEGRAM_BOT_TOKEN в переменных окружения сервера";
+      els.botHeroBadge.textContent = "Не настроен";
+      els.botHeroSub.textContent = "Укажите токен бота в настройках запуска программы.";
       els.botCopyLinkBtn.classList.add("hidden");
     }
 
@@ -2600,7 +2552,7 @@
         const isOpen = !rawBox.classList.contains("hidden");
         rawBox.classList.toggle("hidden", isOpen);
         const ic = toggleBtn.querySelector(".btn-icon");
-        const txt = toggleBtn.querySelector("span:last-child");
+        const txt = toggleBtn.querySelector("span:not(.btn-icon):not(.btn-ripple)");
         if (ic) {
           clearNode(ic);
           ic.appendChild(svgIcon(isOpen ? "chevron-down" : "chevron-up", 13));
@@ -2653,7 +2605,7 @@
 
     els.drawerTitle.textContent = k.name;
     els.drawerSubtitle.textContent =
-      (k.access_level === "restricted" ? "Спецдоступ" : "Обычный кабинет") + " · ID #" + k.id;
+      k.access_level === "restricted" ? "Кабинет со спецдопуском" : "Обычный кабинет";
     clearNode(els.drawerBody);
 
     // Section 1: Status & Holder
@@ -2753,7 +2705,7 @@
       }
       const remBtn = makeButton("btn btn-secondary btn-sm", "bell", "Напомнить в Telegram");
       remBtn.addEventListener("click", () => handleRemindKey(k.id, remBtn));
-      const forceBtn = makeButton("btn btn-secondary btn-sm", "rotate-ccw", "Закрыть выдачу");
+      const forceBtn = makeButton("btn btn-secondary btn-sm", "rotate-ccw", "Ключ вернули");
       forceBtn.addEventListener("click", () => handleForceReturn(k.id, k.name));
       row.appendChild(remBtn);
       row.appendChild(forceBtn);
@@ -2761,7 +2713,7 @@
     }
 
     const editRow = el("div", "drawer-actions-row");
-    const editBtn = makeButton("btn btn-ghost btn-sm", "pencil", "Редактировать");
+    const editBtn = makeButton("btn btn-ghost btn-sm", "pencil", "Изменить");
     editBtn.addEventListener("click", () => openKeyModal(k));
     editRow.appendChild(editBtn);
     if (k.status === "available") {
@@ -2807,15 +2759,21 @@
     els.drawerBody.appendChild(histSec);
   }
 
-  async function copyBindCommand(code, btn) {
-    const cmd = `/start ${code}`;
+  async function copyBindCommand(code, btn, botUsername) {
+    const inviteText = botUsername
+      ? `https://t.me/${botUsername}?start=${code}`
+      : `/start ${code}`;
     try {
-      await navigator.clipboard.writeText(cmd);
-      showToast(`Команда «${cmd}» скопирована. Отправьте её преподавателю.`);
+      await navigator.clipboard.writeText(inviteText);
+      showToast(
+        botUsername
+          ? "Ссылка-приглашение скопирована. Отправьте её преподавателю в Telegram."
+          : `Команда «${inviteText}» скопирована. Отправьте её преподавателю.`
+      );
       if (btn) {
         btn.classList.add("btn-copied");
         const ic = btn.querySelector(".btn-icon");
-        const txt = btn.querySelector("span:last-child");
+        const txt = btn.querySelector("span:not(.btn-icon):not(.btn-ripple)");
         if (ic) {
           clearNode(ic);
           ic.appendChild(svgIcon("check", 13));
@@ -2827,11 +2785,11 @@
             clearNode(ic);
             ic.appendChild(svgIcon("copy", 13));
           }
-          if (txt) txt.textContent = "Копировать /start";
-        }, 1600);
+          if (txt) txt.textContent = "Скопировать приглашение";
+        }, 1800);
       }
     } catch (_err) {
-      showToast(`Команда привязки: ${cmd}`);
+      showToast(`Приглашение: ${inviteText}`);
     }
   }
 
@@ -2841,7 +2799,7 @@
         const url = confirm ? `/api/returns/${returnId}/confirm` : `/api/returns/${returnId}/reject`;
         const res = await apiFetch(url, { method: "POST" });
         showToast(
-          (confirm ? "Возврат подтверждён, преподаватель уведомлён в боте: " : "Возврат отклонён: ") + res.key_name
+          (confirm ? "Ключ принят в базу, преподаватель уведомлён: " : "Возврат отклонён: ") + res.key_name
         );
         await loadDashboard();
       } catch (err) {
@@ -2854,7 +2812,7 @@
     await withButtonLoading(btn, async () => {
       try {
         const res = await apiFetch(`/api/keys/${keyId}/confirm-pickup`, { method: "POST" });
-        showToast(`Взятие ключа «${res.key_name}» отмечено.`);
+        showToast(`Взятие ключа «${res.key_name}» подтверждено.`);
         await loadDashboard();
       } catch (err) {
         showToast(err.message, true);
@@ -2876,13 +2834,13 @@
 
   function handleForceReturn(keyId, keyName) {
     openConfirmModal({
-      title: "Закрыть выдачу ключа?",
-      message: `Ключ «${keyName}» будет принудительно возвращён в базу, а текущий держатель получит уведомление в Telegram.`,
-      confirmLabel: "Закрыть выдачу",
+      title: "Отметить, что ключ вернули?",
+      message: `Ключ «${keyName}» снова станет свободным, а преподаватель получит уведомление в Telegram.`,
+      confirmLabel: "Да, ключ вернули",
       danger: false,
       onConfirm: async () => {
         await apiFetch(`/api/keys/${keyId}/force-return`, { method: "POST" });
-        showToast(`Выдача ключа «${keyName}» закрыта, преподаватель уведомлён в Telegram.`);
+        showToast(`Ключ «${keyName}» отмечен как возвращённый.`);
       },
     });
   }
@@ -3117,7 +3075,7 @@
   function openUserModal(existing) {
     state.modalMode = existing ? "edit_user" : "create_user";
     state.modalTargetId = existing ? existing.id : null;
-    els.modalTitle.textContent = existing ? "Настройки сотрудника" : "Добавить сотрудника";
+    els.modalTitle.textContent = existing ? "Редактировать сотрудника" : "Добавить сотрудника";
     els.modalSubmit.textContent = "Сохранить";
     els.modalSubmit.className = "btn btn-primary";
     clearNode(els.modalFields);
@@ -3125,48 +3083,56 @@
     const nameInput = el("input", "input");
     nameInput.name = "full_name";
     nameInput.required = true;
-    nameInput.placeholder = "Фамилия Имя Отчество";
+    nameInput.placeholder = "Например: Иванов Иван Иванович";
     nameInput.value = existing ? existing.full_name : "";
-    els.modalFields.appendChild(makeField("ФИО", nameInput));
+    els.modalFields.appendChild(makeField("ФИО сотрудника", nameInput));
 
     const deptInput = el("input", "input");
     deptInput.name = "department";
-    deptInput.placeholder = "Кафедра или подразделение";
+    deptInput.placeholder = "Например: Кафедра информатики";
     deptInput.value = existing ? existing.department || "" : "";
-    els.modalFields.appendChild(makeField("Кафедра / подразделение", deptInput));
-
-    const tgIdInput = el("input", "input");
-    tgIdInput.name = "telegram_id";
-    tgIdInput.type = "number";
-    tgIdInput.placeholder = "Оставьте пустым для привязки по коду";
-    tgIdInput.value = existing && existing.telegram_id ? String(existing.telegram_id) : "";
-    els.modalFields.appendChild(makeField("Telegram ID (опционально)", tgIdInput));
+    els.modalFields.appendChild(makeField("Кафедра или предмет", deptInput));
 
     const tgUserInput = el("input", "input");
     tgUserInput.name = "telegram_username";
-    tgUserInput.placeholder = "username без @";
+    tgUserInput.placeholder = "Например: ivanov (без @)";
     tgUserInput.value = existing ? existing.telegram_username || "" : "";
-    els.modalFields.appendChild(makeField("Telegram @username (опционально)", tgUserInput));
+    els.modalFields.appendChild(makeField("Логин в Telegram (если знаете)", tgUserInput));
 
-    const roleSelect = el("select", "input");
-    roleSelect.name = "role";
-    const rT = el("option", "", "Преподаватель (работает через Telegram-бота)");
-    rT.value = "teacher";
-    const rA = el("option", "", "Администратор (управляет через веб-панель)");
-    rA.value = "admin";
-    roleSelect.appendChild(rT);
-    roleSelect.appendChild(rA);
-    roleSelect.value = existing ? existing.role : "teacher";
-    els.modalFields.appendChild(makeField("Роль", roleSelect));
-
-    const restLabel = el("label", "checkbox-row");
+    const restLabel = el("label", "checkbox-row setting-toggle-box");
     const restCheck = el("input");
     restCheck.type = "checkbox";
     restCheck.name = "can_access_restricted";
     restCheck.checked = existing ? Boolean(existing.can_access_restricted) : false;
     restLabel.appendChild(restCheck);
-    restLabel.appendChild(document.createTextNode("Доступ к спецключам (лаборатории, серверная)"));
+    const restText = el("span", "setting-toggle-text");
+    restText.appendChild(el("strong", "", "Разрешить брать ключи от спецкомнат"));
+    restText.appendChild(el("span", "field-hint", "Если выключено, сотрудник сможет брать только обычные кабинеты."));
+    restLabel.appendChild(restText);
     els.modalFields.appendChild(restLabel);
+
+    const advDetails = el("details", "advanced-details");
+    const advSummary = el("summary", "", "Дополнительные настройки");
+    advDetails.appendChild(advSummary);
+    const advInner = el("div", "stack-form");
+
+    const tgIdInput = el("input", "input");
+    tgIdInput.name = "telegram_id";
+    tgIdInput.type = "number";
+    tgIdInput.placeholder = "Заполняется автоматически после входа по ссылке";
+    tgIdInput.value = existing && existing.telegram_id ? String(existing.telegram_id) : "";
+    advInner.appendChild(makeField("Telegram ID (обычно вводить не нужно)", tgIdInput));
+
+    const roleSelect = el("select", "input");
+    roleSelect.name = "role";
+    const rT = el("option", "", "Преподаватель (пользуется ботом)");
+    rT.value = "teacher";
+    const rA = el("option", "", "Администратор (доступ к этой панели)");
+    rA.value = "admin";
+    roleSelect.appendChild(rT);
+    roleSelect.appendChild(rA);
+    roleSelect.value = existing ? existing.role : "teacher";
+    advInner.appendChild(makeField("Роль", roleSelect));
 
     if (existing) {
       const activeLabel = el("label", "checkbox-row");
@@ -3175,21 +3141,26 @@
       activeCheck.name = "is_active";
       activeCheck.checked = Boolean(existing.is_active);
       activeLabel.appendChild(activeCheck);
-      activeLabel.appendChild(document.createTextNode("Учётная запись активна"));
-      els.modalFields.appendChild(activeLabel);
+      activeLabel.appendChild(document.createTextNode("Сотрудник активен (имеет доступ к боту)"));
+      advInner.appendChild(activeLabel);
+    }
 
+    advDetails.appendChild(advInner);
+    els.modalFields.appendChild(advDetails);
+
+    if (existing) {
       const extraRow = el("div", "drawer-actions-row");
       const resetBtn = makeButton(
         "btn btn-secondary btn-sm",
         "rotate-ccw",
-        "Сбросить привязку Telegram"
+        "Обновить ссылку-приглашение"
       );
       resetBtn.addEventListener("click", async () => {
         await withButtonLoading(resetBtn, async () => {
           try {
             const updated = await apiFetch(`/api/users/${existing.id}/regenerate-code`, { method: "POST" });
             closeModal();
-            showToast(`Новый код привязки для ${updated.full_name}: ${updated.bind_code}`);
+            showToast(`Новый код приглашения для ${updated.full_name}: ${updated.bind_code}`);
             await loadDashboard();
           } catch (err) {
             els.modalError.textContent = err.message;
@@ -3226,10 +3197,10 @@
     });
 
     const meta = {
-      keys: ["Оперативный пульт", "Добавить ключ", "plus"],
-      users: ["Сотрудники и права", "Добавить сотрудника", "user-plus"],
-      audit: ["История и отчёты", "Скачать CSV", "download"],
-      notifications: ["Бот и расписание", "Напомнить всем", "bell"],
+      keys: ["Ключи сейчас", "Добавить ключ", "plus"],
+      users: ["Сотрудники", "Добавить сотрудника", "user-plus"],
+      audit: ["История и отчёты", "Скачать отчёт", "download"],
+      notifications: ["Настройки и бот", "Напомнить всем", "bell"],
     };
     const [crumb, cta, iconName] = meta[tab] || meta.keys;
     if (els.breadcrumb) els.breadcrumb.textContent = crumb;

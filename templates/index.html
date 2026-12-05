@@ -4,10 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RoomFlow — Управление ключами и доступом</title>
-  <meta name="description" content="Система управления ключами и учёта выдачи RoomFlow на Python, Aiogram 3, FastAPI и SQLite." />
+  <meta name="description" content="Простая и понятная система учёта ключей и контроля доступа RoomFlow." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Onest:wght@400;500;600;700&family=Rubik:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css?v={{ asset_v }}" />
 </head>
 <body>
@@ -19,9 +19,9 @@
         </span>
         <span class="auth-brand">RoomFlow</span>
       </div>
-      <h1 id="auth-title" class="auth-title">Вход в панель администратора</h1>
+      <h1 id="auth-title" class="auth-title">Вход для администратора</h1>
       <p id="auth-subtitle" class="auth-subtitle">
-        Управление ключами, подтверждение возвратов и контроль доступа сотрудников.
+        Выдача и приём ключей, список сотрудников и история за любой день.
       </p>
       <form id="auth-form" class="auth-form">
         <label for="auth-password" class="field-label" id="auth-label">Пароль администратора</label>
@@ -34,7 +34,7 @@
           required
         />
         <p id="auth-error" class="form-error hidden"></p>
-        <button type="submit" id="auth-submit" class="btn btn-primary btn-full">Войти в систему</button>
+        <button type="submit" id="auth-submit" class="btn btn-primary btn-full">Войти</button>
       </form>
     </div>
   </div>
@@ -54,14 +54,14 @@
         <button type="button" class="nav-item active" data-tab="keys">
           <span class="nav-item-main">
             <span class="nav-icon" data-icon="layout-grid"></span>
-            <span>Оперативный пульт</span>
+            <span>Ключи сейчас</span>
           </span>
           <span id="nav-returns-count" class="nav-count hidden">0</span>
         </button>
         <button type="button" class="nav-item" data-tab="users">
           <span class="nav-item-main">
             <span class="nav-icon" data-icon="users"></span>
-            <span>Сотрудники и права</span>
+            <span>Сотрудники</span>
           </span>
         </button>
         <button type="button" class="nav-item" data-tab="audit">
@@ -73,15 +73,21 @@
         <button type="button" class="nav-item" data-tab="notifications">
           <span class="nav-item-main">
             <span class="nav-icon" data-icon="bot"></span>
-            <span>Бот и расписание</span>
+            <span>Настройки и бот</span>
           </span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div id="bot-connection-summary" class="bot-summary"></div>
+        <div class="sidebar-status-card">
+          <div id="ws-status-indicator" class="sidebar-sync ws-connecting">
+            <span class="ws-dot"></span>
+            <span id="ws-status-text">Подключение...</span>
+          </div>
+          <div id="bot-connection-summary" class="bot-summary"></div>
+        </div>
         <div class="sidebar-footer-actions">
-          <button type="button" id="theme-toggle-btn" class="btn btn-dark-ghost btn-sm" title="Переключить тему оформления">
+          <button type="button" id="theme-toggle-btn" class="btn btn-dark-ghost btn-sm" title="Переключить светлую или тёмную тему">
             <span id="theme-toggle-icon" class="btn-icon"></span>
             <span id="theme-toggle-label">Тёмная тема</span>
           </button>
@@ -96,19 +102,16 @@
     <div class="main-area">
       <header class="topbar">
         <div class="topbar-left">
-          <button type="button" id="mobile-menu-btn" class="btn btn-secondary btn-sm mobile-only" aria-label="Меню">
+          <button type="button" id="mobile-menu-btn" class="btn btn-secondary btn-sm mobile-only" aria-label="Открыть меню">
             <span class="btn-icon" data-icon="menu"></span>
             <span>Меню</span>
           </button>
-          <div id="topbar-breadcrumb" class="breadcrumb">Оперативный пульт</div>
+          <h1 id="topbar-breadcrumb" class="breadcrumb">Ключи сейчас</h1>
         </div>
         <div class="topbar-right">
-          <div id="ws-status-indicator" class="ws-pill ws-connecting" title="Состояние синхронизации с ботом в реальном времени">
-            <span class="ws-dot"></span>
-            <span id="ws-status-text">Подключение</span>
-          </div>
-          <button type="button" id="refresh-btn" class="btn btn-secondary btn-icon-only-md" title="Обновить данные">
+          <button type="button" id="refresh-btn" class="btn btn-secondary" title="Обновить данные на странице">
             <span class="btn-icon" data-icon="refresh-cw"></span>
+            <span class="hide-on-sm">Обновить</span>
           </button>
           <button type="button" id="quick-issue-btn" class="btn btn-secondary">
             <span class="btn-icon" data-icon="send"></span>
@@ -122,7 +125,7 @@
       </header>
 
       <main class="content">
-        <!-- Tab 1: Keys, Returns, Transfers & Live Stream -->
+        <!-- Tab 1: Keys, Returns, Transfers & Live Feed -->
         <section id="tab-keys" class="tab-panel tab-active">
           <div class="kpi-strip" id="keys-kpi-strip"></div>
 
@@ -131,8 +134,8 @@
               <div class="section-title-group">
                 <span class="section-icon-badge tone-blue" data-icon="inbox"></span>
                 <div>
-                  <h2 class="section-title">Заявки на возврат из Telegram-бота</h2>
-                  <p class="section-desc">После подтверждения ключ возвращается в базу, а преподаватель получает уведомление в боте.</p>
+                  <h2 class="section-title">Нужно принять возврат ключа</h2>
+                  <p class="section-desc">Преподаватель отметил, что сдал ключ. Нажмите «Принять ключ», когда убедитесь, что ключ на месте.</p>
                 </div>
               </div>
               <div class="toolbar-controls">
@@ -147,10 +150,10 @@
                 <thead>
                   <tr>
                     <th>Ключ</th>
-                    <th>Сдаёт преподаватель</th>
-                    <th>Где оставлен</th>
-                    <th>Запрос отправлен</th>
-                    <th class="col-right">Решение</th>
+                    <th>Кто сдаёт</th>
+                    <th>Где оставил</th>
+                    <th>Когда отправил</th>
+                    <th class="col-right">Действие</th>
                   </tr>
                 </thead>
                 <tbody id="pending-returns-tbody"></tbody>
@@ -163,8 +166,8 @@
               <div class="section-title-group">
                 <span class="section-icon-badge tone-green" data-icon="check-check"></span>
                 <div>
-                  <h2 class="section-title">Возвраты в свободном режиме (на проверке)</h2>
-                  <p class="section-desc">Ключи уже освобождены для выдачи — при необходимости отметьте, что ключ физически на месте.</p>
+                  <h2 class="section-title">Ключи сданы без подтверждения — проверьте на месте</h2>
+                  <p class="section-desc">Эти ключи уже доступны для выдачи. Отметьте, когда проверите их в ключнице.</p>
                 </div>
               </div>
             </div>
@@ -174,9 +177,9 @@
                   <tr>
                     <th>Ключ</th>
                     <th>Кто сдал</th>
-                    <th>Где оставлен</th>
+                    <th>Где оставил</th>
                     <th>Время сдачи</th>
-                    <th class="col-right">Отметка</th>
+                    <th class="col-right">Проверка</th>
                   </tr>
                 </thead>
                 <tbody id="unverified-returns-tbody"></tbody>
@@ -189,8 +192,8 @@
               <div class="section-title-group">
                 <span class="section-icon-badge tone-amber" data-icon="arrow-left-right"></span>
                 <div>
-                  <h2 class="section-title">Активные передачи и запросы ключей</h2>
-                  <p class="section-desc">Передачи и запросы между преподавателями, ожидающие подтверждения в Telegram.</p>
+                  <h2 class="section-title">Передача ключей между преподавателями</h2>
+                  <p class="section-desc">Коллеги договариваются о передаче ключа в Telegram-боте.</p>
                 </div>
               </div>
             </div>
@@ -198,11 +201,11 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Ключ и тип</th>
-                    <th>Держатель</th>
-                    <th>Получатель</th>
-                    <th>Отправлено</th>
-                    <th class="col-right">Контроль</th>
+                    <th>Ключ</th>
+                    <th>У кого сейчас</th>
+                    <th>Кому передаётся</th>
+                    <th>Когда отправлено</th>
+                    <th class="col-right">Действие</th>
                   </tr>
                 </thead>
                 <tbody id="pending-transfers-tbody"></tbody>
@@ -212,49 +215,38 @@
 
           <div class="workspace-grid">
             <div class="section-block workspace-main">
-              <div class="section-header">
-                <div class="section-title-group">
-                  <span class="section-icon-badge tone-primary" data-icon="door-open"></span>
-                  <div>
-                    <h2 class="section-title">Ключи и кабинеты</h2>
-                    <p class="section-desc">Нажмите на любую карточку для быстрого управления, выдачи или просмотра истории.</p>
+              <div class="section-header section-header-stack">
+                <div class="section-header-top">
+                  <div class="section-title-group">
+                    <span class="section-icon-badge tone-primary" data-icon="door-open"></span>
+                    <div>
+                      <h2 class="section-title">Все ключи и аудитории</h2>
+                      <p class="section-desc">Нажмите на любую карточку, чтобы выдать ключ, напомнить о возврате или посмотреть историю.</p>
+                    </div>
                   </div>
                 </div>
-                <div class="toolbar-controls">
-                  <div class="search-wrap">
+                <div class="toolbar-controls toolbar-row">
+                  <div class="search-wrap search-flex">
                     <span class="search-icon" data-icon="search"></span>
-                    <input id="keys-search" type="search" class="input input-sm input-search" placeholder="Поиск (/)..." />
+                    <input id="keys-search" type="search" class="input input-sm input-search" placeholder="Найти кабинет или фамилию..." />
                   </div>
-                  <select id="keys-sort" class="input input-sm input-select-compact" aria-label="Сортировка ключей">
-                    <option value="default">По умолчанию</option>
-                    <option value="name">По названию (А–Я)</option>
-                    <option value="busy_first">Сначала занятые</option>
-                    <option value="free_first">Сначала свободные</option>
-                  </select>
-                  <div class="segmented" role="tablist" aria-label="Режим отображения">
-                    <button type="button" class="seg-btn active" data-key-view="grid" title="Карточки аудиторий">Карточки</button>
-                    <button type="button" class="seg-btn" data-key-view="table" title="Компактная таблица">Таблица</button>
-                  </div>
-                  <div class="segmented" role="tablist" aria-label="Фильтр ключей">
+                  <div class="segmented" role="tablist" aria-label="Статус ключей">
                     <button type="button" class="seg-btn active" data-key-filter="all">Все</button>
                     <button type="button" class="seg-btn" data-key-filter="available">Свободны</button>
                     <button type="button" class="seg-btn" data-key-filter="issued">На руках</button>
-                    <button type="button" class="seg-btn" data-key-filter="pending_return">Возврат</button>
+                    <button type="button" class="seg-btn" data-key-filter="pending_return">На возврате</button>
+                  </div>
+                  <select id="keys-sort" class="input input-sm input-select-compact" aria-label="Сортировка ключей">
+                    <option value="default">Обычный порядок</option>
+                    <option value="busy_first">Сначала занятые</option>
+                    <option value="free_first">Сначала свободные</option>
+                    <option value="name">По алфавиту</option>
+                  </select>
+                  <div class="segmented" role="tablist" aria-label="Вид списка">
+                    <button type="button" class="seg-btn active" data-key-view="grid" title="Крупные карточки">Карточки</button>
+                    <button type="button" class="seg-btn" data-key-view="table" title="Компактный список">Список</button>
                   </div>
                 </div>
-              </div>
-
-              <div id="keys-occupancy-wrap" class="occupancy-wrap hidden">
-                <div class="occupancy-header">
-                  <span class="occupancy-title">Занятость ключницы в реальном времени</span>
-                  <span id="keys-occupancy-summary" class="occupancy-summary mono"></span>
-                </div>
-                <div class="occupancy-bar" id="keys-occupancy-bar">
-                  <div class="occ-seg occ-avail" id="occ-avail"></div>
-                  <div class="occ-seg occ-issued" id="occ-issued"></div>
-                  <div class="occ-seg occ-pending" id="occ-pending"></div>
-                </div>
-                <div class="occupancy-legend" id="keys-occupancy-legend"></div>
               </div>
 
               <div id="keys-grid" class="keys-board-grid"></div>
@@ -264,9 +256,9 @@
                   <thead>
                     <tr>
                       <th>Ключ</th>
-                      <th>Статус</th>
-                      <th>Ответственный</th>
-                      <th>Выдан</th>
+                      <th>Состояние</th>
+                      <th>У кого на руках</th>
+                      <th>Когда взят</th>
                       <th class="col-right">Действия</th>
                     </tr>
                   </thead>
@@ -277,7 +269,7 @@
               <div id="keys-empty" class="empty-state empty-rich hidden">
                 <span class="empty-badge" data-icon="key"></span>
                 <p>Ключи по выбранному фильтру не найдены.</p>
-                <button type="button" id="keys-reset-btn" class="btn btn-secondary btn-sm">Сбросить фильтры</button>
+                <button type="button" id="keys-reset-btn" class="btn btn-secondary btn-sm">Показать все ключи</button>
               </div>
             </div>
 
@@ -286,8 +278,8 @@
                 <div class="section-title-group">
                   <span class="section-icon-badge tone-green" data-icon="activity"></span>
                   <div>
-                    <h2 class="section-title">Живая лента событий</h2>
-                    <p class="section-desc">Действия из бота и веб-панели.</p>
+                    <h2 class="section-title">Последние действия</h2>
+                    <p class="section-desc">Обновляется автоматически.</p>
                   </div>
                 </div>
                 <button type="button" id="feed-to-audit-btn" class="btn btn-ghost btn-sm">
@@ -300,24 +292,30 @@
           </div>
         </section>
 
-        <!-- Tab 2: Staff & RBAC -->
+        <!-- Tab 2: Staff & Permissions -->
         <section id="tab-users" class="tab-panel hidden">
           <div class="kpi-strip kpi-strip-3" id="users-kpi-strip"></div>
           <div class="section-block">
-            <div class="section-header">
-              <div class="section-title-group">
-                <span class="section-icon-badge tone-primary" data-icon="users"></span>
-                <div>
-                  <h2 class="section-title">Сотрудники и права доступа</h2>
-                  <p class="section-desc">
-                    Добавляйте и удаляйте преподавателей, выдавайте допуск к спецключам и отправляйте ссылки для привязки в Telegram.
-                  </p>
+            <div class="section-header section-header-stack">
+              <div class="section-header-top">
+                <div class="section-title-group">
+                  <span class="section-icon-badge tone-primary" data-icon="users"></span>
+                  <div>
+                    <h2 class="section-title">Сотрудники и доступ</h2>
+                    <p class="section-desc">
+                      Добавьте преподавателя и отправьте ему ссылку для входа в Telegram-бот.
+                    </p>
+                  </div>
                 </div>
+                <button type="button" id="add-user-inline-btn" class="btn btn-primary btn-sm">
+                  <span class="btn-icon" data-icon="user-plus"></span>
+                  <span>Добавить сотрудника</span>
+                </button>
               </div>
-              <div class="toolbar-controls">
-                <div class="search-wrap">
+              <div class="toolbar-controls toolbar-row">
+                <div class="search-wrap search-flex">
                   <span class="search-icon" data-icon="search"></span>
-                  <input id="users-search" type="search" class="input input-sm input-search" placeholder="Поиск по ФИО, кафедре или @..." />
+                  <input id="users-search" type="search" class="input input-sm input-search" placeholder="Найти по фамилии, кафедре или @..." />
                 </div>
                 <div class="segmented" role="tablist" aria-label="Фильтр сотрудников">
                   <button type="button" class="seg-btn active" data-user-filter="all">Все</button>
@@ -325,10 +323,6 @@
                   <button type="button" class="seg-btn" data-user-filter="holding">С ключами</button>
                   <button type="button" class="seg-btn" data-user-filter="unbound">Без Telegram</button>
                 </div>
-                <button type="button" id="add-user-inline-btn" class="btn btn-primary btn-sm">
-                  <span class="btn-icon" data-icon="user-plus"></span>
-                  <span>Добавить сотрудника</span>
-                </button>
               </div>
             </div>
             <div class="table-wrap">
@@ -337,10 +331,10 @@
                   <tr>
                     <th>Сотрудник</th>
                     <th>Telegram</th>
-                    <th>Привязка к боту</th>
-                    <th>Роль и доступ</th>
-                    <th>Ключи на руках</th>
-                    <th class="col-right">Управление</th>
+                    <th>Приглашение в бот</th>
+                    <th>Доступ к комнатам</th>
+                    <th>Ключи сейчас</th>
+                    <th class="col-right">Действия</th>
                   </tr>
                 </thead>
                 <tbody id="users-tbody"></tbody>
@@ -349,78 +343,88 @@
             <div id="users-empty" class="empty-state empty-rich hidden">
               <span class="empty-badge" data-icon="users"></span>
               <p>Сотрудники по выбранному фильтру не найдены.</p>
-              <button type="button" id="users-reset-btn" class="btn btn-secondary btn-sm">Показать всех сотрудников</button>
+              <button type="button" id="users-reset-btn" class="btn btn-secondary btn-sm">Показать всех</button>
             </div>
           </div>
         </section>
 
-        <!-- Tab 3: Audit & Reports -->
+        <!-- Tab 3: History & Reports -->
         <section id="tab-audit" class="tab-panel hidden">
           <div class="kpi-strip" id="audit-kpi-strip"></div>
 
           <div class="section-block">
-            <div class="section-header">
-              <div class="section-title-group">
-                <span class="section-icon-badge tone-amber" data-icon="history"></span>
-                <div>
-                  <h2 class="section-title">История выдачи и отчётность</h2>
-                  <p class="section-desc">Полный путь каждого ключа: кто взял, кому передавал, кто сдал и точное время всех этапов.</p>
+            <div class="section-header section-header-stack">
+              <div class="section-header-top">
+                <div class="section-title-group">
+                  <span class="section-icon-badge tone-amber" data-icon="history"></span>
+                  <div>
+                    <h2 class="section-title">История и отчёты</h2>
+                    <p class="section-desc">Кто взял ключ, кому передал и во сколько вернул. Нажмите на любую строку, чтобы увидеть все шаги.</p>
+                  </div>
+                </div>
+                <div class="toolbar-controls">
+                  <button type="button" id="audit-expand-all-btn" class="btn btn-secondary btn-sm">
+                    <span class="btn-icon" data-icon="chevron-down"></span>
+                    <span id="audit-expand-all-label">Развернуть все</span>
+                  </button>
+                  <button type="button" id="download-csv-btn" class="btn btn-primary btn-sm">
+                    <span class="btn-icon" data-icon="download"></span>
+                    <span>Скачать отчёт (CSV)</span>
+                  </button>
                 </div>
               </div>
-              <div class="toolbar-controls">
-                <div class="segmented" role="tablist" aria-label="Режим истории">
-                  <button type="button" class="seg-btn active" data-audit-mode="cycles">Цепочки по ключам</button>
-                  <button type="button" class="seg-btn" data-audit-mode="events">Лента событий</button>
+
+              <div class="audit-toolbar-stack">
+                <div class="toolbar-controls toolbar-row">
+                  <div class="segmented" role="tablist" aria-label="Режим просмотра">
+                    <button type="button" class="seg-btn active" data-audit-mode="cycles">По выдачам</button>
+                    <button type="button" class="seg-btn" data-audit-mode="events">Все действия</button>
+                  </div>
+                  <div class="segmented" role="tablist" aria-label="За какой период">
+                    <button type="button" class="seg-btn active" data-audit-period="">Всё время</button>
+                    <button type="button" class="seg-btn" data-audit-period="today">Сегодня</button>
+                    <button type="button" class="seg-btn" data-audit-period="7d">За 7 дней</button>
+                  </div>
+                  <div class="search-wrap search-flex">
+                    <span class="search-icon" data-icon="search"></span>
+                    <input id="audit-search" type="search" class="input input-sm input-search" placeholder="Найти по ключу, фамилии или месту..." />
+                  </div>
                 </div>
-                <div class="segmented" role="tablist" aria-label="Период истории">
-                  <button type="button" class="seg-btn active" data-audit-period="">Всё время</button>
-                  <button type="button" class="seg-btn" data-audit-period="today">Сегодня</button>
-                  <button type="button" class="seg-btn" data-audit-period="7d">7 дней</button>
+
+                <div class="toolbar-controls toolbar-row">
+                  <select id="audit-person-filter" class="input input-sm input-select-compact" aria-label="Фильтр по сотруднику">
+                    <option value="">Все сотрудники</option>
+                  </select>
+                  <select id="audit-key-filter" class="input input-sm input-select-compact" aria-label="Фильтр по ключу">
+                    <option value="">Все ключи</option>
+                  </select>
+                  <select id="audit-cycle-filter" class="input input-sm input-select-compact" aria-label="Фильтр по состоянию">
+                    <option value="">Все состояния</option>
+                    <option value="active">Сейчас на руках</option>
+                    <option value="attention">Требуют внимания</option>
+                    <option value="transferred">С передачей коллегам</option>
+                    <option value="pending_return">Ожидают возврата</option>
+                    <option value="returned">Завершённые сдачи</option>
+                    <option value="force_returned">Закрыты админом</option>
+                  </select>
+                  <select id="audit-action-filter" class="input input-sm hidden" aria-label="Фильтр по действию">
+                    <option value="">Все действия</option>
+                    <option value="pickup">Взял в боте</option>
+                    <option value="pickup_confirm">Взятие подтверждено</option>
+                    <option value="admin_issue">Выдал админ</option>
+                    <option value="transfer_request">Запрос передачи</option>
+                    <option value="transfer_accept">Передан коллеге</option>
+                    <option value="transfer_decline">Передача отклонена</option>
+                    <option value="transfer_cancel">Передача отменена</option>
+                    <option value="return_request">Запрос возврата</option>
+                    <option value="return_self">Возврат без проверки</option>
+                    <option value="return_confirm">Возврат подтверждён</option>
+                    <option value="return_reject">Возврат отклонён</option>
+                    <option value="admin_force_return">Закрыт админом</option>
+                    <option value="reminder">Напоминания</option>
+                    <option value="user_deleted">Удаление сотрудника</option>
+                  </select>
                 </div>
-                <div class="search-wrap">
-                  <span class="search-icon" data-icon="search"></span>
-                  <input id="audit-search" type="search" class="input input-sm input-search" placeholder="Ключ, ФИО или место..." />
-                </div>
-                <select id="audit-person-filter" class="input input-sm input-select-compact" aria-label="Фильтр по сотруднику">
-                  <option value="">Все сотрудники</option>
-                </select>
-                <select id="audit-key-filter" class="input input-sm input-select-compact" aria-label="Фильтр по ключу">
-                  <option value="">Все ключи</option>
-                </select>
-                <select id="audit-cycle-filter" class="input input-sm input-select-compact" aria-label="Фильтр по статусу цикла">
-                  <option value="">Все цепочки</option>
-                  <option value="active">Сейчас на руках</option>
-                  <option value="attention">Требуют внимания</option>
-                  <option value="transferred">С передачей коллегам</option>
-                  <option value="pending_return">Ожидают возврата</option>
-                  <option value="returned">Завершённые сдачи</option>
-                  <option value="force_returned">Закрыты админом</option>
-                </select>
-                <select id="audit-action-filter" class="input input-sm hidden" aria-label="Фильтр по типу события">
-                  <option value="">Все операции</option>
-                  <option value="pickup">Взятие в боте</option>
-                  <option value="pickup_confirm">Взятие отмечено</option>
-                  <option value="admin_issue">Выдача из веб-панели</option>
-                  <option value="transfer_request">Запрос передачи</option>
-                  <option value="transfer_accept">Передача подтверждена</option>
-                  <option value="transfer_decline">Передача отклонена</option>
-                  <option value="transfer_cancel">Передача отменена</option>
-                  <option value="return_request">Запрос возврата</option>
-                  <option value="return_self">Возврат (свободный)</option>
-                  <option value="return_confirm">Возврат подтверждён</option>
-                  <option value="return_reject">Возврат отклонён</option>
-                  <option value="admin_force_return">Закрыто админом</option>
-                  <option value="reminder">Напоминания</option>
-                  <option value="user_deleted">Удаление сотрудника</option>
-                </select>
-                <button type="button" id="audit-expand-all-btn" class="btn btn-secondary btn-sm">
-                  <span class="btn-icon" data-icon="chevron-down"></span>
-                  <span id="audit-expand-all-label">Развернуть все</span>
-                </button>
-                <button type="button" id="download-csv-btn" class="btn btn-secondary">
-                  <span class="btn-icon" data-icon="download"></span>
-                  <span>Скачать CSV</span>
-                </button>
               </div>
             </div>
 
@@ -430,11 +434,11 @@
               <table class="data-table audit-cycles-table">
                 <thead>
                   <tr>
-                    <th>Ключ и статус</th>
+                    <th>Ключ и состояние</th>
                     <th>Кто взял и время</th>
                     <th>Передачи коллегам</th>
                     <th>Кто сдал и время</th>
-                    <th class="col-right">Маршрут</th>
+                    <th class="col-right">Подробности</th>
                   </tr>
                 </thead>
                 <tbody id="audit-cycles-tbody"></tbody>
@@ -446,9 +450,9 @@
                 <thead>
                   <tr>
                     <th>Время</th>
-                    <th>Операция</th>
+                    <th>Действие</th>
                     <th>Ключ</th>
-                    <th>Подробности</th>
+                    <th>Что произошло</th>
                   </tr>
                 </thead>
                 <tbody id="audit-tbody"></tbody>
@@ -457,13 +461,13 @@
 
             <div id="audit-empty" class="empty-state empty-rich hidden">
               <span class="empty-badge" data-icon="history"></span>
-              <p id="audit-empty-text">История операций пока пуста — здесь появятся все выдачи, передачи и возвраты ключей.</p>
+              <p id="audit-empty-text">История пока пуста — здесь появятся все выдачи, передачи и возвраты ключей.</p>
               <button type="button" id="audit-reset-btn" class="btn btn-secondary btn-sm hidden">Сбросить фильтры</button>
             </div>
           </div>
         </section>
 
-        <!-- Tab 4: Bot & Schedule Control Center -->
+        <!-- Tab 4: Settings & Bot -->
         <section id="tab-notifications" class="tab-panel hidden">
           <div class="kpi-strip" id="bot-kpi-strip"></div>
 
@@ -480,13 +484,13 @@
                         <h2 id="bot-hero-title" class="section-title">Telegram-бот</h2>
                         <span id="bot-hero-badge" class="status-tag">Проверка...</span>
                       </div>
-                      <p id="bot-hero-sub" class="section-desc">Aiogram 3 · синхронизация в реальном времени</p>
+                      <p id="bot-hero-sub" class="section-desc">Подключение к Telegram</p>
                     </div>
                   </div>
                   <div class="bot-hero-actions">
                     <button type="button" id="bot-copy-link-btn" class="btn btn-secondary btn-sm hidden">
                       <span class="btn-icon" data-icon="copy"></span>
-                      <span>Ссылка</span>
+                      <span>Ссылка на бота</span>
                     </button>
                     <button type="button" id="test-admin-chat-btn" class="btn btn-primary btn-sm">
                       <span class="btn-icon" data-icon="send"></span>
@@ -497,7 +501,7 @@
 
                 <div class="bot-coverage-box">
                   <div class="occupancy-header">
-                    <span class="occupancy-title">Подключение преподавателей к боту</span>
+                    <span class="occupancy-title">Сколько преподавателей подключили бота</span>
                     <span id="bot-coverage-text" class="occupancy-summary mono">0 / 0</span>
                   </div>
                   <div class="progress-track">
@@ -506,7 +510,7 @@
                 </div>
 
                 <div class="bot-recipients-wrap">
-                  <div class="drawer-section-title">Получатели админ-сводок в Telegram</div>
+                  <div class="drawer-section-title">Кому приходят уведомления администратора</div>
                   <div id="bot-recipients-list" class="chips-wrap"></div>
                 </div>
               </div>
@@ -516,28 +520,15 @@
                   <div class="section-title-group">
                     <span class="section-icon-badge tone-primary" data-icon="calendar-clock"></span>
                     <div>
-                      <h2 class="section-title">Расписание и каналы уведомлений</h2>
-                      <p class="section-desc">Настройте время ежедневной проверки и ID чата администраторов.</p>
+                      <h2 class="section-title">Настройки напоминаний и приёма ключей</h2>
+                      <p class="section-desc">Выберите удобное время и режим подтверждения сдачи.</p>
                     </div>
                   </div>
                 </div>
 
                 <form id="settings-form" class="stack-form">
                   <div class="form-row">
-                    <label for="setting-admin-chat" class="field-label">ID админ-чата или группы</label>
-                    <div class="input-with-action">
-                      <input id="setting-admin-chat" type="text" class="input" placeholder="Например: -1001234567890 или 123456789" />
-                      <button type="button" id="copy-myid-btn" class="btn btn-secondary btn-sm" title="Скопировать команду /myid">
-                        <span class="btn-icon" data-icon="copy"></span>
-                        <span>/myid</span>
-                      </button>
-                    </div>
-                    <div id="admin-chat-chips" class="chips-wrap"></div>
-                    <span class="field-hint">Отправьте <code>/myid</code> боту в нужной группе или личке, чтобы узнать ID. Несколько ID разделяйте запятой.</span>
-                  </div>
-
-                  <div class="form-row">
-                    <label for="setting-eod-time" class="field-label">Время ежедневного напоминания о невозвращённых ключах</label>
+                    <label for="setting-eod-time" class="field-label">Во сколько напоминать о невозвращённых ключах</label>
                     <div class="schedule-row">
                       <input id="setting-eod-time" type="time" class="input input-time" value="19:00" />
                       <div class="preset-group" aria-label="Быстрый выбор времени">
@@ -554,10 +545,23 @@
                     <label class="checkbox-row setting-toggle-box" for="setting-require-return-confirm">
                       <input id="setting-require-return-confirm" type="checkbox" checked />
                       <span class="setting-toggle-text">
-                        <strong>Требовать подтверждение возврата администратором</strong>
-                        <span class="field-hint">Если выключить (когда администратор не на месте), ключ освобождается сразу после выбора места сдачи в боте и появляется в списке «На проверке».</span>
+                        <strong>Подтверждать возврат вручную</strong>
+                        <span class="field-hint">Когда включено — ключ станет свободным только после того, как вы нажмёте «Принять». Если выключить (например, на выходные), преподаватели смогут сдавать ключи сами, а вы проверите позже.</span>
                       </span>
                     </label>
+                  </div>
+
+                  <div class="form-row">
+                    <label for="setting-admin-chat" class="field-label">Куда присылать отчёты в Telegram (номер чата)</label>
+                    <div class="input-with-action">
+                      <input id="setting-admin-chat" type="text" class="input" placeholder="Например: -1001234567890 или 123456789" />
+                      <button type="button" id="copy-myid-btn" class="btn btn-secondary btn-sm" title="Скопировать команду /myid">
+                        <span class="btn-icon" data-icon="copy"></span>
+                        <span>/myid</span>
+                      </button>
+                    </div>
+                    <div id="admin-chat-chips" class="chips-wrap"></div>
+                    <span class="field-hint">Чтобы узнать номер группы или своего чата, отправьте боту команду <code>/myid</code> и вставьте число сюда.</span>
                   </div>
 
                   <div id="schedule-preview-box" class="schedule-preview"></div>
@@ -569,7 +573,7 @@
                     </button>
                     <button type="submit" class="btn btn-primary">
                       <span class="btn-icon" data-icon="check"></span>
-                      <span>Сохранить расписание</span>
+                      <span>Сохранить настройки</span>
                     </button>
                   </div>
                 </form>
@@ -581,30 +585,30 @@
                 <div class="section-title-group">
                   <span class="section-icon-badge tone-blue" data-icon="bell"></span>
                   <div>
-                    <h2 class="section-title">Центр уведомлений</h2>
-                    <p class="section-desc">Понятная хронология событий с деталями и статусом доставки.</p>
+                    <h2 class="section-title">Журнал сообщений</h2>
+                    <p class="section-desc">Какие уведомления отправлялись в Telegram.</p>
                   </div>
                 </div>
                 <div class="toolbar-controls">
                   <div class="segmented" role="tablist" aria-label="Фильтр доставки">
                     <button type="button" class="seg-btn active" data-notif-delivery="all">Все</button>
                     <button type="button" class="seg-btn" data-notif-delivery="tg">В Telegram</button>
-                    <button type="button" class="seg-btn" data-notif-delivery="local">В журнале</button>
+                    <button type="button" class="seg-btn" data-notif-delivery="local">Только здесь</button>
                   </div>
                   <select id="notif-type-filter" class="input input-sm">
-                    <option value="">Все типы</option>
+                    <option value="">Все события</option>
                     <option value="pickup">Выдача ключей</option>
                     <option value="return">Возвраты</option>
                     <option value="transfer">Передачи</option>
-                    <option value="reminder">Напоминания и тесты</option>
+                    <option value="reminder">Напоминания</option>
                   </select>
                 </div>
               </div>
               <div id="notifications-feed" class="notifications-feed"></div>
               <div id="notifications-empty" class="empty-state empty-rich hidden">
                 <span class="empty-badge" data-icon="bell"></span>
-                <p>По выбранным фильтрам уведомлений нет.</p>
-                <button type="button" id="notif-reset-btn" class="btn btn-secondary btn-sm">Показать все уведомления</button>
+                <p>По выбранным фильтрам сообщений нет.</p>
+                <button type="button" id="notif-reset-btn" class="btn btn-secondary btn-sm">Показать все</button>
               </div>
             </div>
           </div>
@@ -621,7 +625,7 @@
           <h3 id="drawer-title" class="drawer-title"></h3>
           <div id="drawer-subtitle" class="drawer-subtitle"></div>
         </div>
-        <button type="button" id="drawer-close" class="btn btn-ghost btn-sm" aria-label="Закрыть панель">
+        <button type="button" id="drawer-close" class="btn btn-ghost btn-sm" aria-label="Закрыть">
           <span class="btn-icon" data-icon="x"></span>
         </button>
       </div>
@@ -629,7 +633,7 @@
     </aside>
   </div>
 
-  <!-- Floating Non-Blocking Toast with countdown bar -->
+  <!-- Floating Non-Blocking Toast -->
   <div id="toast-banner" class="toast hidden" role="status" aria-live="polite">
     <div class="toast-main">
       <span id="toast-icon" class="toast-icon"></span>
