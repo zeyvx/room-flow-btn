@@ -139,6 +139,31 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="RoomFlow", lifespan=lifespan)
+
+
+def _asset_version() -> str:
+    mtimes: list[int] = []
+    for rel in ("static/app.js", "static/style.css"):
+        p = BASE_DIR / rel
+        if p.exists():
+            try:
+                mtimes.append(p.stat().st_mtime_ns)
+            except OSError:
+                pass
+    return str(max(mtimes)) if mtimes else "1"
+
+
+@app.middleware("http")
+async def _no_stale_frontend_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
 
@@ -182,7 +207,11 @@ class IssueKeyPayload(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(request=request, name="index.html")
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"asset_v": _asset_version()},
+    )
 
 
 @app.get("/api/health")

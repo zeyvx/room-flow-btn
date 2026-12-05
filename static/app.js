@@ -402,6 +402,7 @@
     auditCycleFilter: document.getElementById("audit-cycle-filter"),
     auditActionFilter: document.getElementById("audit-action-filter"),
     auditExpandAllBtn: document.getElementById("audit-expand-all-btn"),
+    auditExpandAllLabel: document.getElementById("audit-expand-all-label"),
     auditActiveChips: document.getElementById("audit-active-chips"),
     downloadCsvBtn: document.getElementById("download-csv-btn"),
     botKpiStrip: document.getElementById("bot-kpi-strip"),
@@ -447,6 +448,7 @@
   let toastTimer = null;
 
   function clearNode(node) {
+    if (!node) return;
     while (node.firstChild) {
       node.removeChild(node.firstChild);
     }
@@ -721,13 +723,20 @@
       els.botSummary.textContent = "Telegram-бот: токен не задан";
     }
 
-    renderKeysTab();
-    renderUsersTab();
-    renderAuditTab();
-    renderNotificationsTab();
+    const safeRun = (fn) => {
+      try {
+        fn();
+      } catch (err) {
+        console.error("Render section error:", err);
+      }
+    };
+    safeRun(renderKeysTab);
+    safeRun(renderUsersTab);
+    safeRun(renderAuditTab);
+    safeRun(renderNotificationsTab);
 
-    if (state.drawerKeyId !== null && !els.drawerBackdrop.classList.contains("hidden")) {
-      renderKeyDrawer();
+    if (state.drawerKeyId !== null && els.drawerBackdrop && !els.drawerBackdrop.classList.contains("hidden")) {
+      safeRun(renderKeyDrawer);
     }
   }
 
@@ -1625,16 +1634,31 @@
     return btn;
   }
 
+  function getServerTodayParts() {
+    try {
+      const ymd = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Tashkent",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+      if (m) return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+    } catch (_err) {}
+    const now = new Date();
+    return { y: now.getFullYear(), m: now.getMonth() + 1, d: now.getDate() };
+  }
+
   function matchesAuditPeriodClient(isoTs, period) {
     if (!period || period === "all") return true;
     if (!isoTs) return false;
-    const datePart = isoTs.split(" ")[0];
+    const datePart = String(isoTs).split(" ")[0];
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
     if (!m) return true;
-    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const diffDays = Math.round((today.getTime() - d.getTime()) / 86400000);
+    const dUtc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const tp = getServerTodayParts();
+    const todayUtc = Date.UTC(tp.y, tp.m - 1, tp.d);
+    const diffDays = Math.round((todayUtc - dUtc) / 86400000);
     if (period === "today") return diffDays === 0;
     if (period === "7d") return diffDays >= 0 && diffDays <= 6;
     return true;
@@ -1856,6 +1880,7 @@
   }
 
   function renderAuditTab() {
+    if (!state.dashboard) return;
     const logs = state.dashboard.audit_logs || [];
     const cycles = state.dashboard.audit_cycles || [];
     const users = state.dashboard.users || [];
@@ -1929,10 +1954,10 @@
     });
 
     const isCycles = state.auditMode === "cycles";
-    els.auditCyclesWrap.classList.toggle("hidden", !isCycles);
-    els.auditEventsWrap.classList.toggle("hidden", isCycles);
-    els.auditCycleFilter.classList.toggle("hidden", !isCycles);
-    els.auditActionFilter.classList.toggle("hidden", isCycles);
+    if (els.auditCyclesWrap) els.auditCyclesWrap.classList.toggle("hidden", !isCycles);
+    if (els.auditEventsWrap) els.auditEventsWrap.classList.toggle("hidden", isCycles);
+    if (els.auditCycleFilter) els.auditCycleFilter.classList.toggle("hidden", !isCycles);
+    if (els.auditActionFilter) els.auditActionFilter.classList.toggle("hidden", isCycles);
     if (els.auditPersonFilter) els.auditPersonFilter.classList.remove("hidden");
     if (els.auditKeyFilter) els.auditKeyFilter.classList.remove("hidden");
     if (els.auditExpandAllBtn) els.auditExpandAllBtn.classList.toggle("hidden", !isCycles);
@@ -1950,7 +1975,7 @@
           filteredCycles.length > 0 && filteredCycles.every((c) => state.expandedCycles.has(c.cycle_id));
         els.auditExpandAllBtn.disabled = filteredCycles.length === 0;
         const ic = els.auditExpandAllBtn.querySelector(".btn-icon");
-        const lbl = els.auditExpandAllBtn.querySelector("span:last-child");
+        const lbl = els.auditExpandAllLabel || els.auditExpandAllBtn.querySelector("span:not(.btn-icon):not(.btn-ripple)");
         if (ic) {
           clearNode(ic);
           ic.appendChild(svgIcon(allExpanded ? "chevron-up" : "chevron-down", 14));
@@ -1960,15 +1985,17 @@
 
       clearNode(els.auditCyclesTbody);
       if (filteredCycles.length === 0) {
-        els.auditEmpty.classList.remove("hidden");
-        els.auditEmptyText.textContent =
-          totalCycles === 0
-            ? "История выдачи пока пуста — здесь появятся цепочки: кто взял, кому передал и кто сдал ключ."
-            : "По выбранным фильтрам записи не найдены.";
-        els.auditResetBtn.classList.toggle("hidden", !hasFilters);
+        if (els.auditEmpty) els.auditEmpty.classList.remove("hidden");
+        if (els.auditEmptyText) {
+          els.auditEmptyText.textContent =
+            totalCycles === 0
+              ? "История выдачи пока пуста — здесь появятся цепочки: кто взял, кому передал и кто сдал ключ."
+              : "По выбранным фильтрам записи не найдены.";
+        }
+        if (els.auditResetBtn) els.auditResetBtn.classList.toggle("hidden", !hasFilters);
         return;
       }
-      els.auditEmpty.classList.add("hidden");
+      if (els.auditEmpty) els.auditEmpty.classList.add("hidden");
 
       const toggleRowExpand = (cycleId) => {
         if (state.expandedCycles.has(cycleId)) {
@@ -2189,15 +2216,17 @@
     clearNode(els.auditTbody);
     const hasEventFilter = Boolean(query || state.auditAction || state.auditPerson || state.auditKey || state.auditPeriod);
     if (filtered.length === 0) {
-      els.auditEmpty.classList.remove("hidden");
-      els.auditEmptyText.textContent =
-        logs.length === 0
-          ? "Журнал событий пока пуст."
-          : "Операции по заданному фильтру отсутствуют.";
-      els.auditResetBtn.classList.toggle("hidden", !hasEventFilter);
+      if (els.auditEmpty) els.auditEmpty.classList.remove("hidden");
+      if (els.auditEmptyText) {
+        els.auditEmptyText.textContent =
+          logs.length === 0
+            ? "Журнал событий пока пуст."
+            : "Операции по заданному фильтру отсутствуют.";
+      }
+      if (els.auditResetBtn) els.auditResetBtn.classList.toggle("hidden", !hasEventFilter);
       return;
     }
-    els.auditEmpty.classList.add("hidden");
+    if (els.auditEmpty) els.auditEmpty.classList.add("hidden");
 
     for (const item of filtered) {
       const tr = el("tr");
@@ -3202,16 +3231,22 @@
       audit: ["История и отчёты", "Скачать CSV", "download"],
       notifications: ["Бот и расписание", "Напомнить всем", "bell"],
     };
-    const [crumb, cta, iconName] = meta[tab];
-    els.breadcrumb.textContent = crumb;
-    els.primaryBtnLabel.textContent = cta;
-    const btnIconSlot = els.primaryBtn.querySelector(".btn-icon");
+    const [crumb, cta, iconName] = meta[tab] || meta.keys;
+    if (els.breadcrumb) els.breadcrumb.textContent = crumb;
+    if (els.primaryBtnLabel) els.primaryBtnLabel.textContent = cta;
+    const btnIconSlot = els.primaryBtn ? els.primaryBtn.querySelector(".btn-icon") : null;
     if (btnIconSlot) {
       clearNode(btnIconSlot);
       btnIconSlot.dataset.icon = iconName;
       btnIconSlot.appendChild(svgIcon(iconName, 15));
     }
-    els.sidebar.classList.remove("open");
+    if (els.sidebar) els.sidebar.classList.remove("open");
+
+    if (state.token && !state.dashboard) {
+      loadDashboard();
+    } else if (tab === "audit" && state.dashboard) {
+      renderAuditTab();
+    }
   }
 
   // Keyboard shortcuts: `/` focuses active search, `Escape` closes modal or drawer
@@ -3360,15 +3395,19 @@
     btn.addEventListener("click", () => setAuditPeriod(btn.dataset.auditPeriod || ""));
   });
 
-  els.auditSearch.addEventListener("input", () => {
-    state.auditSearch = els.auditSearch.value;
-    renderAuditTab();
-  });
+  if (els.auditSearch) {
+    els.auditSearch.addEventListener("input", () => {
+      state.auditSearch = els.auditSearch.value;
+      renderAuditTab();
+    });
+  }
 
-  els.auditPersonFilter.addEventListener("change", () => {
-    state.auditPerson = els.auditPersonFilter.value;
-    renderAuditTab();
-  });
+  if (els.auditPersonFilter) {
+    els.auditPersonFilter.addEventListener("change", () => {
+      state.auditPerson = els.auditPersonFilter.value;
+      renderAuditTab();
+    });
+  }
 
   if (els.auditKeyFilter) {
     els.auditKeyFilter.addEventListener("change", () => {
@@ -3377,15 +3416,19 @@
     });
   }
 
-  els.auditCycleFilter.addEventListener("change", () => {
-    state.auditCycleStatus = els.auditCycleFilter.value;
-    renderAuditTab();
-  });
+  if (els.auditCycleFilter) {
+    els.auditCycleFilter.addEventListener("change", () => {
+      state.auditCycleStatus = els.auditCycleFilter.value;
+      renderAuditTab();
+    });
+  }
 
-  els.auditActionFilter.addEventListener("change", () => {
-    state.auditAction = els.auditActionFilter.value;
-    renderAuditTab();
-  });
+  if (els.auditActionFilter) {
+    els.auditActionFilter.addEventListener("change", () => {
+      state.auditAction = els.auditActionFilter.value;
+      renderAuditTab();
+    });
+  }
 
   if (els.auditExpandAllBtn) {
     els.auditExpandAllBtn.addEventListener("click", () => {
@@ -3402,31 +3445,39 @@
     });
   }
 
-  els.auditResetBtn.addEventListener("click", resetAuditFilters);
+  if (els.auditResetBtn) {
+    els.auditResetBtn.addEventListener("click", resetAuditFilters);
+  }
 
-  els.keysResetBtn.addEventListener("click", () => {
-    state.keySearch = "";
-    state.keySort = "default";
-    els.keysSearch.value = "";
-    els.keysSort.value = "default";
-    setKeyFilter("all");
-  });
-
-  els.usersResetBtn.addEventListener("click", () => {
-    state.userSearch = "";
-    els.usersSearch.value = "";
-    setUserFilter("all");
-  });
-
-  els.notifResetBtn.addEventListener("click", () => {
-    state.notifDelivery = "all";
-    state.notifType = "";
-    els.notifTypeFilter.value = "";
-    document.querySelectorAll("[data-notif-delivery]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.notifDelivery === "all");
+  if (els.keysResetBtn) {
+    els.keysResetBtn.addEventListener("click", () => {
+      state.keySearch = "";
+      state.keySort = "default";
+      if (els.keysSearch) els.keysSearch.value = "";
+      if (els.keysSort) els.keysSort.value = "default";
+      setKeyFilter("all");
     });
-    renderNotificationsTab();
-  });
+  }
+
+  if (els.usersResetBtn) {
+    els.usersResetBtn.addEventListener("click", () => {
+      state.userSearch = "";
+      if (els.usersSearch) els.usersSearch.value = "";
+      setUserFilter("all");
+    });
+  }
+
+  if (els.notifResetBtn) {
+    els.notifResetBtn.addEventListener("click", () => {
+      state.notifDelivery = "all";
+      state.notifType = "";
+      if (els.notifTypeFilter) els.notifTypeFilter.value = "";
+      document.querySelectorAll("[data-notif-delivery]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.notifDelivery === "all");
+      });
+      renderNotificationsTab();
+    });
+  }
 
   document.querySelectorAll("[data-notif-delivery]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3533,9 +3584,15 @@
     });
   }
 
-  els.downloadCsvBtn.addEventListener("click", () => downloadCsv(els.downloadCsvBtn));
-  els.triggerEodBtn.addEventListener("click", () => triggerEod(els.triggerEodBtn));
-  els.testAdminChatBtn.addEventListener("click", () => testAdminChat(els.testAdminChatBtn));
+  if (els.downloadCsvBtn) {
+    els.downloadCsvBtn.addEventListener("click", () => downloadCsv(els.downloadCsvBtn));
+  }
+  if (els.triggerEodBtn) {
+    els.triggerEodBtn.addEventListener("click", () => triggerEod(els.triggerEodBtn));
+  }
+  if (els.testAdminChatBtn) {
+    els.testAdminChatBtn.addEventListener("click", () => testAdminChat(els.testAdminChatBtn));
+  }
 
   els.settingsForm.addEventListener("submit", async (e) => {
     e.preventDefault();

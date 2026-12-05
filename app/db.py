@@ -2,13 +2,23 @@ from __future__ import annotations
 
 import os
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import aiosqlite
 
 DB_PATH = os.getenv("ROOMFLOW_DB_PATH", "roomflow.db")
-LOCAL_TZ = ZoneInfo(os.getenv("ROOMFLOW_TZ", "Asia/Tashkent"))
+
+
+def _load_local_tz():
+    tz_name = os.getenv("ROOMFLOW_TZ", "Asia/Tashkent")
+    try:
+        return ZoneInfo(tz_name)
+    except Exception:
+        return timezone(timedelta(hours=5), name=tz_name)
+
+
+LOCAL_TZ = _load_local_tz()
 
 
 def now_iso() -> str:
