@@ -79,6 +79,7 @@ async def init_db() -> None:
                 can_access_restricted INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 last_menu_msg_id INTEGER,
+                bot_ui_state TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -151,6 +152,8 @@ async def init_db() -> None:
         ucols = {r["name"] for r in await cur_ucols.fetchall()}
         if "last_menu_msg_id" not in ucols:
             await db.execute("ALTER TABLE users ADD COLUMN last_menu_msg_id INTEGER")
+        if "bot_ui_state" not in ucols:
+            await db.execute("ALTER TABLE users ADD COLUMN bot_ui_state TEXT")
 
         cur_kcols = await db.execute("PRAGMA table_info(keys)")
         kcols = {r["name"] for r in await cur_kcols.fetchall()}

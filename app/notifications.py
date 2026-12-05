@@ -3,10 +3,10 @@ from __future__ import annotations
 import html
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 
 from app.db import format_short_time, get_db, now_iso
 
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("roomflow.notifications")
 
 _bot_instance: Bot | None = None
+_teacher_kb_provider: Callable[[int], Awaitable[ReplyKeyboardMarkup | None]] | None = None
 
 
 def set_bot_instance(bot: Bot | None) -> None:
@@ -25,6 +26,13 @@ def set_bot_instance(bot: Bot | None) -> None:
 
 def get_bot_instance() -> Bot | None:
     return _bot_instance
+
+
+def set_teacher_keyboard_provider(
+    provider: Callable[[int], Awaitable[ReplyKeyboardMarkup | None]] | None,
+) -> None:
+    global _teacher_kb_provider
+    _teacher_kb_provider = provider
 
 
 def _format_user_line(full_name: str, username: str | None) -> str:
@@ -127,7 +135,7 @@ async def _record_and_send_admin(
 async def send_teacher_dm(
     telegram_id: int | None,
     text: str,
-    reply_markup: InlineKeyboardMarkup | None = None,
+    reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None = None,
     replace_menu: bool = True,
 ) -> bool:
     if not telegram_id:
@@ -136,15 +144,24 @@ async def send_teacher_dm(
     if bot is None:
         return False
 
-    markup = reply_markup or InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🏠 Меню", callback_data="menu:home")]
-        ]
-    )
+    markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None = reply_markup
+    if markup is None and _teacher_kb_provider is not None:
+        try:
+            markup = await _teacher_kb_provider(int(telegram_id))
+        except Exception as exc:
+            logger.warning("Failed to build teacher keyboard for %s: %s", telegram_id, exc)
+            markup = None
 
+    if markup is None:
+        markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🏠 В главное меню", callback_data="menu:home")]
+            ]
+        )
+
+    old_msg_id: int | None = None
     if replace_menu:
         db_read = await get_db()
-        old_msg_id: int | None = None
         try:
             cur = await db_read.execute(
                 "SELECT last_menu_msg_id FROM users WHERE telegram_id = ?",
@@ -156,12 +173,6 @@ async def send_teacher_dm(
         finally:
             await db_read.close()
 
-        if old_msg_id:
-            try:
-                await bot.delete_message(chat_id=telegram_id, message_id=old_msg_id)
-            except Exception:
-                pass
-
     try:
         sent = await bot.send_message(
             chat_id=telegram_id,
@@ -170,6 +181,11 @@ async def send_teacher_dm(
             reply_markup=markup,
         )
         if replace_menu:
+            if old_msg_id and old_msg_id != sent.message_id:
+                try:
+                    await bot.delete_message(chat_id=telegram_id, message_id=old_msg_id)
+                except Exception:
+                    pass
             db_write = await get_db()
             try:
                 await db_write.execute(
